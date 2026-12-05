@@ -84,6 +84,13 @@ class _LoginScreenState extends State<LoginScreen> {
     final colors = VibicPalette.of(context);
     final title = _title.copyWith(color: colors[VibicColor.loginTitle]);
     final hint = _hint.copyWith(color: colors[VibicColor.secondaryText]);
+    const phoneStyle = TextStyle(
+      fontFamily: 'Inter',
+      fontSize: 20,
+      height: 24 / 20,
+      letterSpacing: 0,
+      fontVariations: [FontVariation('wght', 500)],
+    );
     return ScreenFrame(
       child: LayoutBuilder(
         builder: (context, size) => ListView(
@@ -118,18 +125,21 @@ class _LoginScreenState extends State<LoginScreen> {
               onChanged: (_) {
                 if (invalid) setState(() => invalid = false);
               },
-              style: const TextStyle(fontSize: 20),
+              style: phoneStyle,
               decoration: InputDecoration(
-                prefixIcon: const Padding(
-                  padding: EdgeInsets.only(left: 16, right: 6),
-                  child: Text('+7', style: TextStyle(fontSize: 20)),
+                prefixText: '+7 ',
+                prefixStyle: phoneStyle,
+                floatingLabelBehavior: FloatingLabelBehavior.always,
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 17,
                 ),
-                prefixIconConstraints: const BoxConstraints(),
                 filled: true,
                 fillColor: colors[VibicColor.surface],
                 errorText: invalid ? 'Введите 10 цифр после +7' : null,
                 border: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(14),
+                  gapPadding: 0,
                 ),
               ),
             ),
