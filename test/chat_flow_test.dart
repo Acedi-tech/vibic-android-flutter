@@ -1,8 +1,46 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:vibic_flutter_preview/login.dart';
 import 'package:vibic_flutter_preview/main.dart';
+import 'package:vibic_flutter_preview/theme.dart';
 
 void main() {
+  testWidgets('login uses the active Vibic palette', (tester) async {
+    const heading = 'Вход в Vibic';
+    await tester.pumpWidget(const VibicApp());
+
+    expect(
+      tester.widget<Text>(find.text(heading)).style?.color,
+      const Color(0xffc79af9),
+    );
+    expect(
+      Theme.of(tester.element(find.text(heading))).brightness,
+      Brightness.dark,
+    );
+
+    const titleColor = Color(0xff472385);
+    const backgroundColor = Color(0xfffaf8ff);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: vibicTheme(
+          brightness: Brightness.light,
+          palette: VibicPalette({
+            VibicColor.loginTitle: titleColor,
+            VibicColor.background: backgroundColor,
+          }),
+        ),
+        home: const LoginScreen(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(tester.widget<Text>(find.text(heading)).style?.color, titleColor);
+    expect(
+      Theme.of(tester.element(find.text(heading))).scaffoldBackgroundColor,
+      backgroundColor,
+    );
+  });
+
   Future<void> openPreview(WidgetTester tester, {double width = 390}) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = Size(width, 844);

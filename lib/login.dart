@@ -7,12 +7,8 @@ import 'package:material_ui/material_ui.dart';
 import 'chats.dart';
 import 'theme.dart';
 
-const _title = TextStyle(
-  color: Color(0xffc79af9),
-  fontSize: 32,
-  fontWeight: FontWeight.bold,
-);
-const _hint = TextStyle(color: VibicColors.secondary, fontSize: 14);
+const _title = TextStyle(fontSize: 32, fontWeight: FontWeight.bold);
+const _hint = TextStyle(fontSize: 14);
 String _digits(String text) => text.replaceAll(RegExp(r'[^0-9]'), '');
 
 class _PhoneFormat extends TextInputFormatter {
@@ -84,75 +80,83 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 
   @override
-  Widget build(BuildContext context) => ScreenFrame(
-    child: LayoutBuilder(
-      builder: (context, size) => ListView(
-        padding: EdgeInsets.fromLTRB(
-          24,
-          math.min(89, size.maxHeight * .12),
-          24,
-          24,
+  Widget build(BuildContext context) {
+    final colors = VibicPalette.of(context);
+    final title = _title.copyWith(color: colors[VibicColor.loginTitle]);
+    final hint = _hint.copyWith(color: colors[VibicColor.secondaryText]);
+    return ScreenFrame(
+      child: LayoutBuilder(
+        builder: (context, size) => ListView(
+          padding: EdgeInsets.fromLTRB(
+            24,
+            math.min(89, size.maxHeight * .12),
+            24,
+            24,
+          ),
+          children: [
+            Center(child: Text('Вход в Vibic', style: title)),
+            const SizedBox(height: 8),
+            Center(
+              child: Text(
+                'Введите номер телефона',
+                style: TextStyle(
+                  color: colors[VibicColor.secondaryText],
+                  fontSize: 16,
+                ),
+              ),
+            ),
+            const SizedBox(height: 44),
+            Text('Номер телефона', style: hint),
+            const SizedBox(height: 8),
+            TextField(
+              controller: phone,
+              keyboardType: TextInputType.phone,
+              textInputAction: TextInputAction.done,
+              autofillHints: const [AutofillHints.telephoneNumberNational],
+              inputFormatters: [_PhoneFormat()],
+              onSubmitted: (_) => submit(),
+              onChanged: (_) {
+                if (invalid) setState(() => invalid = false);
+              },
+              style: const TextStyle(fontSize: 20),
+              decoration: InputDecoration(
+                prefixIcon: const Padding(
+                  padding: EdgeInsets.only(left: 16, right: 6),
+                  child: Text('+7', style: TextStyle(fontSize: 20)),
+                ),
+                prefixIconConstraints: const BoxConstraints(),
+                hintText: '999 000-00-00',
+                filled: true,
+                fillColor: colors[VibicColor.surface],
+                errorText: invalid ? 'Введите 10 цифр после +7' : null,
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(14),
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Text('Демовход без отправки SMS.', style: hint),
+            const SizedBox(height: 38),
+            FilledButton(
+              style: FilledButton.styleFrom(
+                minimumSize: const Size.fromHeight(52),
+                backgroundColor: colors[VibicColor.loginAction],
+                foregroundColor: colors[VibicColor.onLoginAction],
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(18),
+                ),
+              ),
+              onPressed: submit,
+              child: const Text(
+                'Продолжить',
+                style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
+              ),
+            ),
+          ],
         ),
-        children: [
-          const Center(child: Text('Вход в Vibic', style: _title)),
-          const SizedBox(height: 8),
-          const Center(
-            child: Text(
-              'Введите номер телефона',
-              style: TextStyle(color: VibicColors.secondary, fontSize: 16),
-            ),
-          ),
-          const SizedBox(height: 44),
-          const Text('Номер телефона', style: _hint),
-          const SizedBox(height: 8),
-          TextField(
-            controller: phone,
-            keyboardType: TextInputType.phone,
-            textInputAction: TextInputAction.done,
-            autofillHints: const [AutofillHints.telephoneNumberNational],
-            inputFormatters: [_PhoneFormat()],
-            onSubmitted: (_) => submit(),
-            onChanged: (_) {
-              if (invalid) setState(() => invalid = false);
-            },
-            style: const TextStyle(fontSize: 20),
-            decoration: InputDecoration(
-              prefixIcon: const Padding(
-                padding: EdgeInsets.only(left: 16, right: 6),
-                child: Text('+7', style: TextStyle(fontSize: 20)),
-              ),
-              prefixIconConstraints: const BoxConstraints(),
-              hintText: '999 000-00-00',
-              filled: true,
-              fillColor: VibicColors.surface,
-              errorText: invalid ? 'Введите 10 цифр после +7' : null,
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(14),
-              ),
-            ),
-          ),
-          const SizedBox(height: 12),
-          const Text('Демовход без отправки SMS.', style: _hint),
-          const SizedBox(height: 38),
-          FilledButton(
-            style: FilledButton.styleFrom(
-              minimumSize: const Size.fromHeight(52),
-              backgroundColor: const Color(0xff8550d1),
-              foregroundColor: Colors.white,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(18),
-              ),
-            ),
-            onPressed: submit,
-            child: const Text(
-              'Продолжить',
-              style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
-            ),
-          ),
-        ],
       ),
-    ),
-  );
+    );
+  }
 }
 
 class _CodeScreen extends StatefulWidget {
@@ -209,118 +213,128 @@ class _CodeScreenState extends State<_CodeScreen> {
   }
 
   @override
-  Widget build(BuildContext context) => ScreenFrame(
-    child: LayoutBuilder(
-      builder: (context, size) => ListView(
-        padding: EdgeInsets.fromLTRB(
-          24,
-          math.min(215, math.max(8, (size.maxHeight - 280) * .43)),
-          24,
-          16,
-        ),
-        children: [
-          const Center(child: Text('Введите код', style: _title)),
-          const SizedBox(height: 10),
-          const Center(child: Text('Демокод для номера', style: _hint)),
-          const SizedBox(height: 6),
-          Center(
-            child: Text(
-              widget.phone,
-              style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w600),
-            ),
+  Widget build(BuildContext context) {
+    final colors = VibicPalette.of(context);
+    final title = _title.copyWith(color: colors[VibicColor.loginTitle]);
+    final hint = _hint.copyWith(color: colors[VibicColor.secondaryText]);
+    return ScreenFrame(
+      child: LayoutBuilder(
+        builder: (context, size) => ListView(
+          padding: EdgeInsets.fromLTRB(
+            24,
+            math.min(215, math.max(8, (size.maxHeight - 280) * .43)),
+            24,
+            16,
           ),
-          Center(
-            child: TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('Изменить номер'),
-            ),
-          ),
-          const SizedBox(height: 22),
-          SizedBox(
-            height: 58,
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                ExcludeSemantics(
-                  child: Row(
-                    children: [
-                      for (var i = 0; i < 6; i++) ...[
-                        if (i > 0) const SizedBox(width: 6),
-                        Expanded(
-                          child: Container(
-                            alignment: Alignment.center,
-                            decoration: BoxDecoration(
-                              color: VibicColors.surface,
-                              borderRadius: BorderRadius.circular(12),
-                              border: Border.all(
-                                color: invalid
-                                    ? Colors.redAccent
-                                    : i == code.text.length
-                                    ? VibicColors.accent
-                                    : const Color(0xff463d50),
-                              ),
-                            ),
-                            child: Text(
-                              i < code.text.length ? code.text[i] : '',
-                              style: const TextStyle(fontSize: 22),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-                Opacity(
-                  opacity: 0,
-                  alwaysIncludeSemantics: true,
-                  child: TextField(
-                    controller: code,
-                    focusNode: focus,
-                    autofocus: true,
-                    keyboardType: TextInputType.number,
-                    decoration: const InputDecoration(
-                      labelText: 'Шестизначный код',
-                    ),
-                    inputFormatters: [
-                      FilteringTextInputFormatter.digitsOnly,
-                      LengthLimitingTextInputFormatter(6),
-                    ],
-                    onChanged: changed,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 10),
-          Center(
-            child: Text(
-              invalid
-                  ? 'Неверный код. Попробуйте 123456.'
-                  : 'Тестовый код: 123456',
-              style: invalid ? const TextStyle(color: Colors.redAccent) : _hint,
-            ),
-          ),
-          Center(
-            child: TextButton(
-              onPressed: remaining > 0
-                  ? null
-                  : () {
-                      setState(() {
-                        code.clear();
-                        invalid = false;
-                        startTimer();
-                      });
-                      focus.requestFocus();
-                    },
+          children: [
+            Center(child: Text('Введите код', style: title)),
+            const SizedBox(height: 10),
+            Center(child: Text('Демокод для номера', style: hint)),
+            const SizedBox(height: 6),
+            Center(
               child: Text(
-                remaining > 0
-                    ? 'Отправить код снова через 00:${remaining.toString().padLeft(2, '0')}'
-                    : 'Запросить код снова',
+                widget.phone,
+                style: const TextStyle(
+                  fontSize: 19,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
             ),
-          ),
-        ],
+            Center(
+              child: TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('Изменить номер'),
+              ),
+            ),
+            const SizedBox(height: 22),
+            SizedBox(
+              height: 58,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  ExcludeSemantics(
+                    child: Row(
+                      children: [
+                        for (var i = 0; i < 6; i++) ...[
+                          if (i > 0) const SizedBox(width: 6),
+                          Expanded(
+                            child: Container(
+                              alignment: Alignment.center,
+                              decoration: BoxDecoration(
+                                color: colors[VibicColor.surface],
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(
+                                  color: invalid
+                                      ? colors[VibicColor.error]
+                                      : i == code.text.length
+                                      ? colors[VibicColor.accent]
+                                      : colors[VibicColor.codeOutline],
+                                ),
+                              ),
+                              child: Text(
+                                i < code.text.length ? code.text[i] : '',
+                                style: const TextStyle(fontSize: 22),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  Opacity(
+                    opacity: 0,
+                    alwaysIncludeSemantics: true,
+                    child: TextField(
+                      controller: code,
+                      focusNode: focus,
+                      autofocus: true,
+                      keyboardType: TextInputType.number,
+                      decoration: const InputDecoration(
+                        labelText: 'Шестизначный код',
+                      ),
+                      inputFormatters: [
+                        FilteringTextInputFormatter.digitsOnly,
+                        LengthLimitingTextInputFormatter(6),
+                      ],
+                      onChanged: changed,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 10),
+            Center(
+              child: Text(
+                invalid
+                    ? 'Неверный код. Попробуйте 123456.'
+                    : 'Тестовый код: 123456',
+                style: invalid
+                    ? TextStyle(color: colors[VibicColor.error])
+                    : hint,
+              ),
+            ),
+            Center(
+              child: TextButton(
+                onPressed: remaining > 0
+                    ? null
+                    : () {
+                        setState(() {
+                          code.clear();
+                          invalid = false;
+                          startTimer();
+                        });
+                        focus.requestFocus();
+                      },
+                child: Text(
+                  remaining > 0
+                      ? 'Отправить код снова через 00:${remaining.toString().padLeft(2, '0')}'
+                      : 'Запросить код снова',
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
-    ),
-  );
+    );
+  }
 }

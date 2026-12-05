@@ -1,17 +1,11 @@
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
 
 import 'login.dart';
 import 'theme.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
-  SystemChrome.setSystemUIOverlayStyle(
-    SystemUiOverlayStyle.light.copyWith(
-      statusBarColor: Colors.transparent,
-      systemNavigationBarColor: VibicColors.background,
-    ),
-  );
   runApp(const VibicApp());
 }
 
@@ -23,12 +17,25 @@ class VibicApp extends StatelessWidget {
     return MaterialApp(
       title: 'Vibic',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(
+      theme: vibicTheme(
         brightness: Brightness.dark,
-        scaffoldBackgroundColor: VibicColors.background,
-        colorScheme: const ColorScheme.dark(primary: VibicColors.accent),
-        fontFamily: 'Inter',
+        palette: const VibicPalette.dark(),
       ),
+      builder: (context, child) {
+        final overlay = Theme.of(context).brightness == Brightness.dark
+            ? SystemUiOverlayStyle.light
+            : SystemUiOverlayStyle.dark;
+
+        return AnnotatedRegion<SystemUiOverlayStyle>(
+          value: overlay.copyWith(
+            statusBarColor: Colors.transparent,
+            systemNavigationBarColor: VibicPalette.of(
+              context,
+            )[VibicColor.background],
+          ),
+          child: child!,
+        );
+      },
       home: const LoginScreen(),
     );
   }

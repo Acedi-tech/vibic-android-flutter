@@ -122,6 +122,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final colors = VibicPalette.of(context);
     return ScreenFrame(
       child: Column(
         children: [
@@ -129,13 +130,13 @@ class _ConversationScreenState extends State<ConversationScreen> {
           if (widget.pinnedIndices.isNotEmpty)
             ListTile(
               dense: true,
-              tileColor: VibicColors.surface,
+              tileColor: colors[VibicColor.surface],
               leading: const AssetIcon('pin', 18),
               title: Text(
                 widget.pinnedIndices.length == 1
                     ? 'Закреплённое сообщение'
                     : 'Закреплённые · ${_shownPin + 1} из ${widget.pinnedIndices.length}',
-                style: const TextStyle(color: VibicColors.accent),
+                style: TextStyle(color: colors[VibicColor.accent]),
               ),
               subtitle: Text(
                 _messages[widget.pinnedIndices[_shownPin]].preview,
@@ -160,10 +161,13 @@ class _ConversationScreenState extends State<ConversationScreen> {
               keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
               padding: const EdgeInsets.fromLTRB(16, 23, 16, 10),
               children: [
-                const Center(
+                Center(
                   child: Text(
                     'Сегодня, 19 ноября',
-                    style: TextStyle(fontSize: 12, color: VibicColors.muted),
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: colors[VibicColor.mutedText],
+                    ),
                   ),
                 ),
                 const SizedBox(height: 48),
@@ -201,6 +205,7 @@ class _ConversationHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = VibicPalette.of(context);
     return Padding(
       padding: const EdgeInsets.only(right: 14),
       child: Row(
@@ -220,26 +225,29 @@ class _ConversationHeader extends StatelessWidget {
                   chat.name,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 17,
                     fontWeight: FontWeight.w600,
-                    color: VibicColors.text,
+                    color: colors[VibicColor.text],
                   ),
                 ),
                 if (chat.online)
-                  const Text(
+                  Text(
                     'в сети',
-                    style: TextStyle(color: Color(0xff85d5ba), fontSize: 12),
+                    style: TextStyle(
+                      color: colors[VibicColor.online],
+                      fontSize: 12,
+                    ),
                   ),
               ],
             ),
           ),
-          const DecoratedBox(
+          DecoratedBox(
             decoration: BoxDecoration(
-              color: Color(0xff232027),
+              color: colors[VibicColor.chatMenu],
               shape: BoxShape.circle,
             ),
-            child: _PreviewIcon(
+            child: const _PreviewIcon(
               label: 'Меню чата',
               icon: Icon(Icons.more_vert, size: 21),
               size: 40,
@@ -259,21 +267,22 @@ class _Composer extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = VibicPalette.of(context);
     return DecoratedBox(
       decoration: BoxDecoration(
-        color: const Color(0xff29262e),
+        color: colors[VibicColor.composer],
         borderRadius: BorderRadius.circular(25),
       ),
       child: Padding(
         padding: const EdgeInsets.fromLTRB(7, 2, 9, 2),
         child: Row(
           children: [
-            const DecoratedBox(
+            DecoratedBox(
               decoration: BoxDecoration(
-                color: Color(0xff403649),
+                color: colors[VibicColor.attachmentButton],
                 shape: BoxShape.circle,
               ),
-              child: _PreviewIcon(
+              child: const _PreviewIcon(
                 label: 'Вложение',
                 size: 36,
                 icon: AssetIcon('attach', 20),
@@ -285,9 +294,9 @@ class _Composer extends StatelessWidget {
                 controller: controller,
                 textInputAction: TextInputAction.send,
                 onSubmitted: (_) => onSend(),
-                decoration: const InputDecoration(
+                decoration: InputDecoration(
                   hintText: 'Сообщение',
-                  hintStyle: TextStyle(color: VibicColors.secondary),
+                  hintStyle: TextStyle(color: colors[VibicColor.secondaryText]),
                   border: InputBorder.none,
                 ),
               ),
@@ -299,9 +308,9 @@ class _Composer extends StatelessWidget {
                   return IconButton(
                     tooltip: 'Отправить',
                     onPressed: onSend,
-                    icon: const Icon(
+                    icon: Icon(
                       Icons.send_rounded,
-                      color: VibicColors.accent,
+                      color: colors[VibicColor.accent],
                     ),
                   );
                 }
@@ -354,6 +363,7 @@ class _MessageBubble extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = VibicPalette.of(context);
     return LayoutBuilder(
       builder: (context, constraints) {
         final bubble = switch (message.type) {
@@ -375,8 +385,8 @@ class _MessageBubble extends StatelessWidget {
             padding: const EdgeInsets.fromLTRB(14, 11, 9, 7),
             decoration: BoxDecoration(
               color: message.outgoing
-                  ? VibicColors.bubble
-                  : VibicColors.surface,
+                  ? colors[VibicColor.outgoingBubble]
+                  : colors[VibicColor.surface],
               borderRadius: BorderRadius.circular(18),
             ),
             child: Column(
@@ -385,8 +395,10 @@ class _MessageBubble extends StatelessWidget {
               children: [
                 Text(
                   message.content,
-                  style: const TextStyle(
-                    color: VibicColors.text,
+                  style: TextStyle(
+                    color: message.outgoing
+                        ? colors[VibicColor.onOutgoingBubble]
+                        : colors[VibicColor.text],
                     fontSize: 15,
                     height: 1.36,
                   ),
@@ -424,8 +436,8 @@ class _MessageBubble extends StatelessWidget {
                     padding: const EdgeInsets.fromLTRB(6, 0, 6, 4),
                     child: Text(
                       'Переслано · ${message.forwardedFrom}',
-                      style: const TextStyle(
-                        color: VibicColors.lavender,
+                      style: TextStyle(
+                        color: colors[VibicColor.onSelected],
                         fontSize: 13,
                       ),
                     ),
@@ -441,19 +453,24 @@ class _MessageBubble extends StatelessWidget {
 }
 
 class _Timestamp extends StatelessWidget {
-  const _Timestamp(this.time, {this.outgoing = false});
+  const _Timestamp(this.time, {this.outgoing = false, this.onPhoto = false});
 
   final String time;
   final bool outgoing;
+  final bool onPhoto;
 
   @override
-  Widget build(BuildContext context) => Text(
-    time,
-    style: TextStyle(
-      fontSize: 10,
-      color: outgoing ? VibicColors.lavender : VibicColors.muted,
-    ),
-  );
+  Widget build(BuildContext context) {
+    final role = onPhoto
+        ? VibicColor.onPhotoTimestamp
+        : outgoing
+        ? VibicColor.onOutgoingTimestamp
+        : VibicColor.mutedText;
+    return Text(
+      time,
+      style: TextStyle(fontSize: 10, color: VibicPalette.of(context)[role]),
+    );
+  }
 }
 
 class _PhotoMessage extends StatelessWidget {
@@ -463,6 +480,7 @@ class _PhotoMessage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = VibicPalette.of(context);
     final image = 'assets/${message.content}';
     return AspectRatio(
       aspectRatio: 250 / 155,
@@ -488,7 +506,7 @@ class _PhotoMessage extends StatelessWidget {
               right: 6,
               child: DecoratedBox(
                 decoration: BoxDecoration(
-                  color: const Color(0xff2f3439),
+                  color: colors[VibicColor.photoTimestamp],
                   borderRadius: BorderRadius.circular(8),
                 ),
                 child: Padding(
@@ -496,7 +514,7 @@ class _PhotoMessage extends StatelessWidget {
                     horizontal: 10,
                     vertical: 3,
                   ),
-                  child: _Timestamp(message.time, outgoing: true),
+                  child: _Timestamp(message.time, onPhoto: true),
                 ),
               ),
             ),
@@ -538,21 +556,22 @@ class _VoiceMessage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = VibicPalette.of(context);
     return DecoratedBox(
       decoration: BoxDecoration(
-        color: VibicColors.surface,
+        color: colors[VibicColor.surface],
         borderRadius: BorderRadius.circular(19),
       ),
       child: Padding(
         padding: const EdgeInsets.fromLTRB(12, 10, 8, 8),
         child: Row(
           children: [
-            const DecoratedBox(
+            DecoratedBox(
               decoration: BoxDecoration(
-                color: VibicColors.bubble,
+                color: colors[VibicColor.outgoingBubble],
                 shape: BoxShape.circle,
               ),
-              child: _PreviewIcon(
+              child: const _PreviewIcon(
                 label: 'Воспроизвести голосовое сообщение',
                 size: 35,
                 icon: AssetIcon('play', 15),
@@ -577,8 +596,8 @@ class _VoiceMessage extends StatelessWidget {
                               height: _bars[index],
                               decoration: BoxDecoration(
                                 color: index < 8
-                                    ? const Color(0xffa879ff)
-                                    : const Color(0xff928b99),
+                                    ? colors[VibicColor.wavePlayed]
+                                    : colors[VibicColor.waveIdle],
                                 borderRadius: BorderRadius.circular(2),
                               ),
                             ),

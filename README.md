@@ -41,3 +41,8 @@ flutter test
 ## Планы
 
 - [Добавить светлую тему](https://github.com/Acedi-tech/vibic-android-flutter/issues/1)
+
+Цвета экранов и SVG-иконок берутся из `VibicPalette` в `lib/theme.dart`. Чтобы
+подключить светлую тему, задайте цвета для `VibicColor`, соберите её через
+`vibicTheme` с `Brightness.light` и передайте в `MaterialApp.lightTheme`.
+Сейчас приложение запускается с тёмной палитрой.

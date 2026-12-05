@@ -102,6 +102,7 @@ class _ChatsScreenState extends State<ChatsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final colors = VibicPalette.of(context);
     final chats = _filteredChats.toList();
     return ScreenFrame(
       child: Stack(
@@ -117,7 +118,9 @@ class _ChatsScreenState extends State<ChatsScreen> {
                   textInputAction: TextInputAction.search,
                   decoration: InputDecoration(
                     hintText: 'Поиск чатов и людей',
-                    hintStyle: const TextStyle(color: VibicColors.secondary),
+                    hintStyle: TextStyle(
+                      color: colors[VibicColor.secondaryText],
+                    ),
                     prefixIcon: const Center(
                       widthFactor: 1,
                       heightFactor: 1,
@@ -125,7 +128,7 @@ class _ChatsScreenState extends State<ChatsScreen> {
                     ),
                     prefixIconConstraints: const BoxConstraints(minWidth: 42),
                     filled: true,
-                    fillColor: VibicColors.surface,
+                    fillColor: colors[VibicColor.surface],
                     isDense: true,
                     contentPadding: const EdgeInsets.symmetric(vertical: 10),
                     border: OutlineInputBorder(
@@ -146,10 +149,10 @@ class _ChatsScreenState extends State<ChatsScreen> {
                         TextButton(
                           style: TextButton.styleFrom(
                             foregroundColor: _filter == filter
-                                ? VibicColors.lavender
-                                : VibicColors.secondary,
+                                ? colors[VibicColor.onSelected]
+                                : colors[VibicColor.secondaryText],
                             backgroundColor: _filter == filter
-                                ? VibicColors.selected
+                                ? colors[VibicColor.selectedFilter]
                                 : Colors.transparent,
                             minimumSize: const Size(0, 34),
                             padding: const EdgeInsets.symmetric(horizontal: 11),
@@ -175,13 +178,15 @@ class _ChatsScreenState extends State<ChatsScreen> {
               ),
               Expanded(
                 child: chats.isEmpty
-                    ? const Padding(
-                        padding: EdgeInsets.all(16),
+                    ? Padding(
+                        padding: const EdgeInsets.all(16),
                         child: Align(
                           alignment: Alignment.topCenter,
                           child: Text(
                             'Чаты не найдены',
-                            style: TextStyle(color: VibicColors.secondary),
+                            style: TextStyle(
+                              color: colors[VibicColor.secondaryText],
+                            ),
                           ),
                         ),
                       )
@@ -219,7 +224,7 @@ class _ChatsScreenState extends State<ChatsScreen> {
                 child: FloatingActionButton(
                   onPressed: _pickChat,
                   tooltip: 'Выбрать чат',
-                  backgroundColor: const Color(0xff8650d6),
+                  backgroundColor: colors[VibicColor.composeAction],
                   elevation: 2,
                   shape: const CircleBorder(),
                   child: const AssetIcon('plus', 26),
@@ -248,6 +253,7 @@ class _ChatRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = VibicPalette.of(context);
     return InkWell(
       onTap: onTap,
       child: ConstrainedBox(
@@ -269,10 +275,10 @@ class _ChatRow extends StatelessWidget {
                             chat.name,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
+                            style: TextStyle(
                               fontSize: 16,
                               fontWeight: FontWeight.w600,
-                              color: VibicColors.text,
+                              color: colors[VibicColor.text],
                             ),
                           ),
                         ),
@@ -285,8 +291,8 @@ class _ChatRow extends StatelessWidget {
                         ],
                         Text(
                           time,
-                          style: const TextStyle(
-                            color: VibicColors.muted,
+                          style: TextStyle(
+                            color: colors[VibicColor.mutedText],
                             fontSize: 12,
                           ),
                         ),
@@ -300,8 +306,8 @@ class _ChatRow extends StatelessWidget {
                             preview,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: VibicColors.secondary,
+                            style: TextStyle(
+                              color: colors[VibicColor.secondaryText],
                               fontSize: 14,
                             ),
                           ),
@@ -317,15 +323,15 @@ class _ChatRow extends StatelessWidget {
                                 vertical: 3,
                               ),
                               decoration: BoxDecoration(
-                                color: VibicColors.badge,
+                                color: colors[VibicColor.unreadBadge],
                                 borderRadius: BorderRadius.circular(11),
                               ),
                               child: Text(
                                 '${chat.unread}',
                                 textAlign: TextAlign.center,
-                                style: const TextStyle(
+                                style: TextStyle(
                                   fontSize: 12,
-                                  color: VibicColors.lavender,
+                                  color: colors[VibicColor.onSelected],
                                 ),
                               ),
                             ),
@@ -348,33 +354,34 @@ class _ChatNavigation extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = VibicPalette.of(context);
     return Container(
       width: 260,
       padding: const EdgeInsets.symmetric(vertical: 9.5),
       decoration: BoxDecoration(
-        color: VibicColors.navigation,
+        color: colors[VibicColor.navigation],
         borderRadius: BorderRadius.circular(29),
-        boxShadow: const [
+        boxShadow: [
           BoxShadow(
-            color: Color(0x33080411),
+            color: colors[VibicColor.navigationShadow],
             blurRadius: 7,
-            offset: Offset(0, 5),
+            offset: const Offset(0, 5),
           ),
         ],
       ),
-      child: const Row(
+      child: Row(
         children: [
-          _NavigationItem('Чаты', AssetIcon('chat', 23), selected: true),
-          _NavigationItem('Вайбы', AssetIcon('megaphone', 23)),
+          const _NavigationItem('Чаты', AssetIcon('chat', 23), selected: true),
+          const _NavigationItem('Вайбы', AssetIcon('megaphone', 23)),
           _NavigationItem(
             'Профиль',
             CircleAvatar(
               radius: 13,
-              backgroundColor: Color(0xff68527a),
+              backgroundColor: colors[VibicColor.profileAvatar],
               child: Text(
                 'S',
                 style: TextStyle(
-                  color: VibicColors.text,
+                  color: colors[VibicColor.text],
                   fontWeight: FontWeight.w600,
                   fontSize: 14,
                 ),
@@ -396,6 +403,7 @@ class _NavigationItem extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = VibicPalette.of(context);
     return Expanded(
       child: Semantics(
         selected: selected,
@@ -409,7 +417,9 @@ class _NavigationItem extends StatelessWidget {
               label,
               style: TextStyle(
                 fontSize: 10,
-                color: selected ? VibicColors.accent : VibicColors.secondary,
+                color: selected
+                    ? colors[VibicColor.accent]
+                    : colors[VibicColor.secondaryText],
                 fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
               ),
             ),
@@ -433,6 +443,7 @@ class _RecipientPickerState extends State<_RecipientPicker> {
 
   @override
   Widget build(BuildContext context) {
+    final colors = VibicPalette.of(context);
     final matches = demoChats
         .where((c) => c.name.toLowerCase().contains(query))
         .toList();
@@ -449,7 +460,7 @@ class _RecipientPickerState extends State<_RecipientPicker> {
                 hintText: 'Поиск по чатам',
                 prefixIcon: const Icon(Icons.search),
                 filled: true,
-                fillColor: VibicColors.surface,
+                fillColor: colors[VibicColor.surface],
                 border: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(24),
                   borderSide: BorderSide.none,
