@@ -20,7 +20,7 @@ flutter run -d <device-id>
 
 Для новых сборок Android по умолчанию сразу запускайте `flutter build apk --release`. Собирайте `debug` только по отдельному запросу. Для установки и распространения релизного APK нужна настроенная релизная подпись Android.
 
-Текущий Flutter-проект использует имя **Vibic Preview** и идентификатор `com.vibic.vibic_flutter_preview`.
+На Android приложение отображается как **Vibic** и использует идентификатор `com.vibic.vibic_flutter_preview`.
 
 ## Запуск на iPhone
 
