@@ -161,8 +161,10 @@ void main() {
       expect(communityCard.top, vibeCard.top);
       expect(vibeCard.left - communityCard.right, 10);
       expect(communityCard.left, width - vibeCard.right);
-      expect(tester.widget<Text>(communityTitle).textAlign, TextAlign.center);
-      expect(tester.widget<Text>(vibeTitle).textAlign, TextAlign.center);
+      expect(tester.widget<Text>(communityTitle).textAlign, TextAlign.start);
+      expect(tester.widget<Text>(vibeTitle).textAlign, TextAlign.start);
+      expect(tester.getTopLeft(communityTitle).dx - communityCard.left, 17);
+      expect(tester.getTopLeft(vibeTitle).dx - vibeCard.left, 17);
       expect(tester.takeException(), isNull);
     }
   });
@@ -210,7 +212,7 @@ void main() {
                 VibicColor.composer.dark,
       ),
     );
-    expect(tester.getRect(composer).bottom, 844 - 300 - 6);
+    expect(tester.getRect(composer).bottom, 844 - 300 - 16);
 
     const message = 'Привет';
     await tester.enterText(find.byType(TextField), message);
@@ -231,7 +233,7 @@ void main() {
     final bubbleRect = tester.getRect(bubble);
     expect(bubbleRect.width, lessThan(150));
     expect(bubbleRect.right, 390 - 16);
-    expect(tester.getTopLeft(composer).dy - bubbleRect.bottom, 10);
+    expect(tester.getTopLeft(composer).dy - bubbleRect.bottom, 24);
     expect(tester.takeException(), isNull);
   });
 

@@ -125,7 +125,6 @@ class _LoginScreenState extends State<LoginScreen> {
                   child: Text('+7', style: TextStyle(fontSize: 20)),
                 ),
                 prefixIconConstraints: const BoxConstraints(),
-                hintText: '999 000-00-00',
                 filled: true,
                 fillColor: colors[VibicColor.surface],
                 errorText: invalid ? 'Введите 10 цифр после +7' : null,

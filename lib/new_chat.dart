@@ -223,6 +223,7 @@ class _CreationCard extends StatelessWidget {
     final radius = BorderRadius.circular(21);
     return Material(
       color: background,
+      surfaceTintColor: Colors.transparent,
       borderRadius: radius,
       child: InkWell(
         onTap: onTap,
@@ -233,7 +234,7 @@ class _CreationCard extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 1),
+                padding: const EdgeInsets.only(left: 1, right: 4),
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -258,23 +259,27 @@ class _CreationCard extends StatelessWidget {
               const SizedBox(height: 36),
               Text(
                 'Создать',
-                textAlign: TextAlign.center,
+                textAlign: TextAlign.start,
                 style: TextStyle(
                   color: accent,
+                  fontFamily: 'Inter',
                   fontSize: 13,
                   height: 17 / 13,
-                  fontWeight: FontWeight.w500,
+                  letterSpacing: 0,
+                  fontVariations: const [FontVariation('wght', 500)],
                 ),
               ),
               const SizedBox(height: 3),
               Text(
                 title,
-                textAlign: TextAlign.center,
+                textAlign: TextAlign.start,
                 style: TextStyle(
                   color: colors[VibicColor.newChatText],
+                  fontFamily: 'Inter',
                   fontSize: 18,
                   height: 24 / 18,
-                  fontWeight: FontWeight.w600,
+                  letterSpacing: 0,
+                  fontVariations: const [FontVariation('wght', 600)],
                 ),
               ),
             ],

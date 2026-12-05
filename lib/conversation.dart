@@ -158,7 +158,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
             ),
           Expanded(child: _history(colors, keyboardOpen)),
           Padding(
-            padding: EdgeInsets.fromLTRB(12, 0, 12, keyboardOpen ? 6 : 13),
+            padding: EdgeInsets.fromLTRB(12, 0, 12, keyboardOpen ? 16 : 13),
             child: _Composer(controller: _draft, onSend: _send),
           ),
         ],
@@ -167,7 +167,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
   }
 
   Widget _history(VibicPalette colors, bool keyboardOpen) {
-    final padding = EdgeInsets.fromLTRB(16, 23, 16, keyboardOpen ? 6 : 10);
+    const padding = EdgeInsets.fromLTRB(16, 23, 16, 10);
     final messages = <Widget>[
       Center(
         child: Text(
@@ -178,9 +178,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
       SizedBox(height: keyboardOpen ? 16 : 48),
       for (var index = 0; index < _messages.length; index++)
         Padding(
-          padding: EdgeInsets.only(
-            bottom: _messageSpacing(index, keyboardOpen),
-          ),
+          padding: EdgeInsets.only(bottom: _messageSpacing(index)),
           child: _MessageBubble(
             _messages[index],
             onActions: () => _actions(index),
@@ -213,9 +211,9 @@ class _ConversationScreenState extends State<ConversationScreen> {
     );
   }
 
-  double _messageSpacing(int index, bool keyboardOpen) {
+  double _messageSpacing(int index) {
     final next = index + 1;
-    if (next == _messages.length) return keyboardOpen ? 4 : 14;
+    if (next == _messages.length) return 14;
     return _messages[next].type == MessageType.photo ? 4 : 14;
   }
 }
@@ -386,6 +384,7 @@ class _MessageBubble extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = VibicPalette.of(context);
+    final compactOutgoing = message.outgoing && message.bubbleWidth == null;
     return LayoutBuilder(
       builder: (context, constraints) {
         final bubble = switch (message.type) {
@@ -405,12 +404,14 @@ class _MessageBubble extends StatelessWidget {
                 constraints.maxWidth,
               ),
             ),
-            padding: const EdgeInsets.fromLTRB(14, 11, 9, 7),
+            padding: compactOutgoing
+                ? const EdgeInsets.fromLTRB(11, 11, 11, 9)
+                : const EdgeInsets.fromLTRB(14, 11, 9, 7),
             decoration: BoxDecoration(
               color: message.outgoing
                   ? colors[VibicColor.outgoingBubble]
                   : colors[VibicColor.surface],
-              borderRadius: BorderRadius.circular(18),
+              borderRadius: BorderRadius.circular(compactOutgoing ? 20 : 18),
             ),
             child: IntrinsicWidth(
               child: Column(
