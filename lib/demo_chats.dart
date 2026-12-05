@@ -41,7 +41,7 @@ class PreviewMessage {
     this.type = MessageType.text,
     this.outgoing = false,
     this.read = false,
-    this.maxBubbleWidth,
+    this.bubbleWidth,
     this.forwardedFrom,
   });
 
@@ -50,7 +50,7 @@ class PreviewMessage {
   final MessageType type;
   final bool outgoing;
   final bool read;
-  final double? maxBubbleWidth;
+  final double? bubbleWidth;
   final String? forwardedFrom;
 
   String get preview => switch (type) {
@@ -73,7 +73,7 @@ const demoChats = [
       PreviewMessage(
         'Нашла классный маршрут на выходные. Посмотри!',
         '14:21',
-        maxBubbleWidth: 232,
+        bubbleWidth: 232,
       ),
       PreviewMessage('mountains.png', '14:21', type: MessageType.photo),
       PreviewMessage(
@@ -81,9 +81,10 @@ const demoChats = [
         '14:25',
         outgoing: true,
         read: true,
+        bubbleWidth: 270,
       ),
       PreviewMessage('0:18', '14:30', type: MessageType.voice),
-      PreviewMessage('Встретимся у входа в семь?', '14:32'),
+      PreviewMessage('Встретимся у входа в семь?', '14:32', bubbleWidth: 257),
     ],
   ),
   PreviewChat(

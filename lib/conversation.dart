@@ -122,7 +122,9 @@ class _ConversationScreenState extends State<ConversationScreen> {
   @override
   Widget build(BuildContext context) {
     final colors = VibicPalette.of(context);
+    final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 0;
     return ScreenFrame(
+      minimum: EdgeInsets.only(top: 45, bottom: keyboardOpen ? 0 : 24),
       child: Column(
         children: [
           _ConversationHeader(widget.chat),
@@ -154,46 +156,67 @@ class _ConversationScreenState extends State<ConversationScreen> {
                 onPressed: () => _togglePin(widget.pinnedIndices[_shownPin]),
               ),
             ),
-          Expanded(
-            child: ListView(
-              controller: _scroll,
-              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-              padding: const EdgeInsets.fromLTRB(16, 23, 16, 10),
-              children: [
-                Center(
-                  child: Text(
-                    'Сегодня, 19 ноября',
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: colors[VibicColor.mutedText],
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 48),
-                for (var index = 0; index < _messages.length; index++)
-                  Padding(
-                    padding: EdgeInsets.only(
-                      bottom:
-                          index + 1 < _messages.length &&
-                              _messages[index + 1].type == MessageType.photo
-                          ? 4
-                          : 14,
-                    ),
-                    child: _MessageBubble(
-                      _messages[index],
-                      onActions: () => _actions(index),
-                    ),
-                  ),
-              ],
-            ),
-          ),
+          Expanded(child: _history(colors, keyboardOpen)),
           Padding(
-            padding: const EdgeInsets.fromLTRB(12, 0, 12, 13),
+            padding: EdgeInsets.fromLTRB(12, 0, 12, keyboardOpen ? 6 : 13),
             child: _Composer(controller: _draft, onSend: _send),
           ),
         ],
       ),
     );
+  }
+
+  Widget _history(VibicPalette colors, bool keyboardOpen) {
+    final padding = EdgeInsets.fromLTRB(16, 23, 16, keyboardOpen ? 6 : 10);
+    final messages = <Widget>[
+      Center(
+        child: Text(
+          'Сегодня, 19 ноября',
+          style: TextStyle(fontSize: 12, color: colors[VibicColor.mutedText]),
+        ),
+      ),
+      SizedBox(height: keyboardOpen ? 16 : 48),
+      for (var index = 0; index < _messages.length; index++)
+        Padding(
+          padding: EdgeInsets.only(
+            bottom: _messageSpacing(index, keyboardOpen),
+          ),
+          child: _MessageBubble(
+            _messages[index],
+            onActions: () => _actions(index),
+          ),
+        ),
+    ];
+
+    return LayoutBuilder(
+      builder: (context, constraints) => ListView(
+        controller: _scroll,
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+        padding: padding,
+        children: keyboardOpen
+            ? [
+                ConstrainedBox(
+                  constraints: BoxConstraints(
+                    minHeight: math.max(
+                      0,
+                      constraints.maxHeight - padding.vertical,
+                    ),
+                  ),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: messages,
+                  ),
+                ),
+              ]
+            : messages,
+      ),
+    );
+  }
+
+  double _messageSpacing(int index, bool keyboardOpen) {
+    final next = index + 1;
+    if (next == _messages.length) return keyboardOpen ? 4 : 14;
+    return _messages[next].type == MessageType.photo ? 4 : 14;
   }
 }
 
@@ -375,9 +398,10 @@ class _MessageBubble extends StatelessWidget {
             child: _VoiceMessage(message),
           ),
           MessageType.text => Container(
+            width: message.bubbleWidth,
             constraints: BoxConstraints(
               maxWidth: math.min(
-                message.maxBubbleWidth ?? (message.outgoing ? 270 : 257),
+                message.outgoing ? 270 : 257,
                 constraints.maxWidth,
               ),
             ),
@@ -388,35 +412,37 @@ class _MessageBubble extends StatelessWidget {
                   : colors[VibicColor.surface],
               borderRadius: BorderRadius.circular(18),
             ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  message.content,
-                  style: TextStyle(
-                    color: message.outgoing
-                        ? colors[VibicColor.onOutgoingBubble]
-                        : colors[VibicColor.text],
-                    fontSize: 15,
-                    height: 1.36,
+            child: IntrinsicWidth(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    message.content,
+                    style: TextStyle(
+                      color: message.outgoing
+                          ? colors[VibicColor.onOutgoingBubble]
+                          : colors[VibicColor.text],
+                      fontSize: 15,
+                      height: 1.36,
+                    ),
                   ),
-                ),
-                const SizedBox(height: 5),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.end,
-                  children: [
-                    _Timestamp(message.time, outgoing: message.outgoing),
-                    if (message.read) ...[
-                      const SizedBox(width: 4),
-                      Semantics(
-                        label: 'Прочитано',
-                        child: const AssetIcon('checkcheck', 14),
-                      ),
+                  const SizedBox(height: 5),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: [
+                      _Timestamp(message.time, outgoing: message.outgoing),
+                      if (message.read) ...[
+                        const SizedBox(width: 4),
+                        Semantics(
+                          label: 'Прочитано',
+                          child: const AssetIcon('checkcheck', 14),
+                        ),
+                      ],
                     ],
-                  ],
-                ),
-              ],
+                  ),
+                ],
+              ),
             ),
           ),
         };

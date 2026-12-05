@@ -189,6 +189,52 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('short outgoing messages stay compact above the keyboard', (
+    tester,
+  ) async {
+    await openPreview(tester);
+    await tester.tap(find.text('Команда студии'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(TextField));
+    tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+    addTearDown(tester.view.resetViewInsets);
+    await tester.pumpAndSettle();
+
+    final composer = find.ancestor(
+      of: find.byType(TextField),
+      matching: find.byWidgetPredicate(
+        (widget) =>
+            widget is DecoratedBox &&
+            widget.decoration is BoxDecoration &&
+            (widget.decoration as BoxDecoration).color ==
+                VibicColor.composer.dark,
+      ),
+    );
+    expect(tester.getRect(composer).bottom, 844 - 300 - 6);
+
+    const message = 'Привет';
+    await tester.enterText(find.byType(TextField), message);
+    await tester.pump();
+    await tester.tap(find.byTooltip('Отправить'));
+    await tester.pumpAndSettle();
+
+    final bubble = find.ancestor(
+      of: find.text(message),
+      matching: find.byWidgetPredicate(
+        (widget) =>
+            widget is Container &&
+            widget.decoration is BoxDecoration &&
+            (widget.decoration as BoxDecoration).color ==
+                VibicColor.outgoingBubble.dark,
+      ),
+    );
+    final bubbleRect = tester.getRect(bubble);
+    expect(bubbleRect.width, lessThan(150));
+    expect(bubbleRect.right, 390 - 16);
+    expect(tester.getTopLeft(composer).dy - bubbleRect.bottom, 10);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('opening a chat and sending text updates the preview', (
     tester,
   ) async {
