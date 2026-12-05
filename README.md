@@ -18,7 +18,9 @@ flutter devices
 flutter run -d <device-id>
 ```
 
-Команда `flutter build apk --debug` собирает файл `build/app/outputs/flutter-apk/app-debug.apk` для установки на Android. Приложение устанавливается с именем **Vibic Preview** и отдельным идентификатором `com.vibic.vibic_flutter_preview`.
+Для новых сборок Android по умолчанию сразу запускайте `flutter build apk --release`. Собирайте `debug` только по отдельному запросу. Для установки и распространения релизного APK нужна настроенная релизная подпись Android.
+
+Текущий Flutter-проект использует имя **Vibic Preview** и идентификатор `com.vibic.vibic_flutter_preview`.
 
 ## Запуск на iPhone
 
