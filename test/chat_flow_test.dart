@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vibic_flutter_preview/login.dart';
@@ -5,6 +6,26 @@ import 'package:vibic_flutter_preview/main.dart';
 import 'package:vibic_flutter_preview/theme.dart';
 
 void main() {
+  testWidgets('system navigation shows the app background', (tester) async {
+    await tester.pumpWidget(const VibicApp());
+
+    final region = tester.widget<AnnotatedRegion<SystemUiOverlayStyle>>(
+      find.byWidgetPredicate(
+        (widget) => widget is AnnotatedRegion<SystemUiOverlayStyle>,
+      ),
+    );
+
+    expect(region.value.systemNavigationBarColor, Colors.transparent);
+    expect(region.value.systemNavigationBarDividerColor, Colors.transparent);
+    expect(region.value.systemNavigationBarContrastEnforced, isFalse);
+    expect(region.value.systemNavigationBarIconBrightness, Brightness.light);
+    expect(
+      (region.child as ColoredBox).color,
+      Theme.of(tester.element(find.byType(LoginScreen)))
+          .scaffoldBackgroundColor,
+    );
+  });
+
   testWidgets('login uses the active Vibic palette', (tester) async {
     const heading = 'Вход в Vibic';
     await tester.pumpWidget(const VibicApp());

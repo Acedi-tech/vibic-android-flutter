@@ -1,11 +1,15 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'login.dart';
 import 'theme.dart';
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+    await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+  }
   runApp(const VibicApp());
 }
 
@@ -22,18 +26,22 @@ class VibicApp extends StatelessWidget {
         palette: const VibicPalette.dark(),
       ),
       builder: (context, child) {
-        final overlay = Theme.of(context).brightness == Brightness.dark
+        final theme = Theme.of(context);
+        final overlay = theme.brightness == Brightness.dark
             ? SystemUiOverlayStyle.light
             : SystemUiOverlayStyle.dark;
 
         return AnnotatedRegion<SystemUiOverlayStyle>(
           value: overlay.copyWith(
             statusBarColor: Colors.transparent,
-            systemNavigationBarColor: VibicPalette.of(
-              context,
-            )[VibicColor.background],
+            systemNavigationBarColor: Colors.transparent,
+            systemNavigationBarDividerColor: Colors.transparent,
+            systemNavigationBarContrastEnforced: false,
           ),
-          child: child!,
+          child: ColoredBox(
+            color: theme.scaffoldBackgroundColor,
+            child: child!,
+          ),
         );
       },
       home: const LoginScreen(),
