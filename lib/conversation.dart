@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'dart:ui' show ImageFilter;
 
 import 'package:material_ui/material_ui.dart';
 
@@ -143,6 +144,11 @@ class _ConversationScreenState extends State<ConversationScreen> {
   Widget build(BuildContext context) {
     final colors = VibicPalette.of(context);
     final keyboardOpen = _keyboardInset > 0;
+    final composerBottom = keyboardOpen ? 16.0 : 13.0;
+    final composerHeight = math.max(
+      52.0,
+      MediaQuery.textScalerOf(context).scale(_Composer.fontSize) * 1.25 + 12,
+    );
     return ScreenFrame(
       minimum: EdgeInsets.only(top: 45, bottom: keyboardOpen ? 0 : 24),
       child: Column(
@@ -176,18 +182,32 @@ class _ConversationScreenState extends State<ConversationScreen> {
                 onPressed: () => _togglePin(widget.pinnedIndices[_shownPin]),
               ),
             ),
-          Expanded(child: _history(colors, keyboardOpen)),
-          Padding(
-            padding: EdgeInsets.fromLTRB(12, 0, 12, keyboardOpen ? 16 : 13),
-            child: _Composer(controller: _draft, onSend: _send),
+          Expanded(
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                _history(colors, keyboardOpen, composerBottom + composerHeight),
+                Positioned(
+                  left: 12,
+                  right: 12,
+                  bottom: composerBottom,
+                  height: composerHeight,
+                  child: _Composer(controller: _draft, onSend: _send),
+                ),
+              ],
+            ),
           ),
         ],
       ),
     );
   }
 
-  Widget _history(VibicPalette colors, bool keyboardOpen) {
-    const padding = EdgeInsets.fromLTRB(16, 23, 16, 10);
+  Widget _history(
+    VibicPalette colors,
+    bool keyboardOpen,
+    double composerInset,
+  ) {
+    final padding = EdgeInsets.fromLTRB(16, 23, 16, 10 + composerInset);
     final messages = <Widget>[
       Center(
         child: Text(
@@ -309,6 +329,7 @@ class _ConversationHeader extends StatelessWidget {
 
 class _Composer extends StatelessWidget {
   const _Composer({required this.controller, required this.onSend});
+  static const fontSize = 16.0;
 
   final TextEditingController controller;
   final VoidCallback onSend;
@@ -316,65 +337,82 @@ class _Composer extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = VibicPalette.of(context);
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: colors[VibicColor.composer],
-        borderRadius: BorderRadius.circular(25),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(7, 2, 9, 2),
-        child: Row(
-          children: [
-            DecoratedBox(
-              decoration: BoxDecoration(
-                color: colors[VibicColor.attachmentButton],
-                shape: BoxShape.circle,
-              ),
-              child: const _PreviewIcon(
-                label: 'Вложение',
-                size: 36,
-                icon: AssetIcon('attach', 20),
-              ),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: TextField(
-                controller: controller,
-                textInputAction: TextInputAction.send,
-                onEditingComplete: onSend,
-                decoration: InputDecoration(
-                  hintText: 'Сообщение',
-                  hintStyle: TextStyle(color: colors[VibicColor.secondaryText]),
-                  border: InputBorder.none,
+    final radius = BorderRadius.circular(25);
+    return ClipRRect(
+      borderRadius: radius,
+      child: BackdropFilter(
+        filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: colors[VibicColor.composer].withValues(alpha: 0.82),
+            borderRadius: radius,
+          ),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(7, 2, 9, 2),
+            child: Row(
+              children: [
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: colors[VibicColor.attachmentButton],
+                    shape: BoxShape.circle,
+                  ),
+                  child: const _PreviewIcon(
+                    label: 'Вложение',
+                    size: 36,
+                    icon: AssetIcon('attach', 20),
+                  ),
                 ),
-              ),
-            ),
-            ValueListenableBuilder<TextEditingValue>(
-              valueListenable: controller,
-              builder: (context, value, child) {
-                if (value.text.trim().isNotEmpty) {
-                  return IconButton(
-                    tooltip: 'Отправить',
-                    onPressed: onSend,
-                    icon: Icon(
-                      Icons.send_rounded,
-                      color: colors[VibicColor.accent],
+                const SizedBox(width: 10),
+                Expanded(
+                  child: TextField(
+                    controller: controller,
+                    textInputAction: TextInputAction.send,
+                    onEditingComplete: onSend,
+                    style: const TextStyle(fontSize: fontSize, height: 1.25),
+                    decoration: InputDecoration(
+                      hintText: 'Сообщение',
+                      hintStyle: TextStyle(
+                        color: colors[VibicColor.secondaryText],
+                      ),
+                      isCollapsed: true,
+                      border: InputBorder.none,
                     ),
-                  );
-                }
-                return const Row(
-                  children: [
-                    _PreviewIcon(label: 'Эмодзи', icon: AssetIcon('smile', 22)),
-                    _PreviewIcon(
-                      label: 'Камера',
-                      icon: AssetIcon('camera', 22),
-                    ),
-                    _PreviewIcon(label: 'Микрофон', icon: AssetIcon('mic', 22)),
-                  ],
-                );
-              },
+                  ),
+                ),
+                ValueListenableBuilder<TextEditingValue>(
+                  valueListenable: controller,
+                  builder: (context, value, child) {
+                    if (value.text.trim().isNotEmpty) {
+                      return IconButton(
+                        tooltip: 'Отправить',
+                        onPressed: onSend,
+                        icon: Icon(
+                          Icons.send_rounded,
+                          color: colors[VibicColor.accent],
+                        ),
+                      );
+                    }
+                    return const Row(
+                      children: [
+                        _PreviewIcon(
+                          label: 'Эмодзи',
+                          icon: AssetIcon('smile', 22),
+                        ),
+                        _PreviewIcon(
+                          label: 'Камера',
+                          icon: AssetIcon('camera', 22),
+                        ),
+                        _PreviewIcon(
+                          label: 'Микрофон',
+                          icon: AssetIcon('mic', 22),
+                        ),
+                      ],
+                    );
+                  },
+                ),
+              ],
             ),
-          ],
+          ),
         ),
       ),
     );

@@ -209,10 +209,15 @@ void main() {
             widget is DecoratedBox &&
             widget.decoration is BoxDecoration &&
             (widget.decoration as BoxDecoration).color ==
-                VibicColor.composer.dark,
+                VibicColor.composer.dark.withValues(alpha: 0.82),
       ),
     );
     expect(tester.getRect(composer).bottom, 844 - 300 - 16);
+    expect(tester.getRect(find.byType(ListView)).bottom, 844 - 300);
+    expect(
+      find.ancestor(of: composer, matching: find.byType(BackdropFilter)),
+      findsOneWidget,
+    );
 
     const message = 'Привет';
     await tester.enterText(find.byType(TextField), message);
