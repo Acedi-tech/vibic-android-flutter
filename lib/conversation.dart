@@ -15,7 +15,6 @@ class ConversationScreen extends StatefulWidget {
     required this.onSend,
     required this.onForward,
     required this.pinnedIndices,
-    this.scrollToLatest = false,
     super.key,
   });
 
@@ -23,7 +22,6 @@ class ConversationScreen extends StatefulWidget {
   final List<PreviewMessage> sent;
   final ValueChanged<PreviewMessage> onSend;
   final ValueChanged<PreviewMessage> onForward;
-  final bool scrollToLatest;
   // Preview histories are append-only for the duration of a session.
   final List<int> pinnedIndices;
 
@@ -36,7 +34,6 @@ class _ConversationScreenState extends State<ConversationScreen> {
   final _draft = TextEditingController();
   final _scroll = ScrollController();
   double _keyboardInset = 0;
-  bool _followKeyboard = false;
   late final List<PreviewMessage> _messages = [
     if (widget.chat.messages.isEmpty && widget.chat.preview.isNotEmpty)
       PreviewMessage(widget.chat.preview, widget.chat.time),
@@ -49,32 +46,36 @@ class _ConversationScreenState extends State<ConversationScreen> {
     super.initState();
     if (widget.pinnedIndices.isNotEmpty)
       _shownPin = widget.pinnedIndices.length - 1;
-    if (widget.scrollToLatest) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => _jumpToLatest());
-    }
   }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     final inset = MediaQuery.viewInsetsOf(context).bottom;
-    if (inset == _keyboardInset) return;
-    if (_keyboardInset == 0) _followKeyboard = true;
+    final opening = _keyboardInset == 0 && inset > 0;
     _keyboardInset = inset;
 
-    if (_keyboardInset > 0 && _followKeyboard) {
+    if (opening) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (_keyboardInset > 0 && _followKeyboard) _jumpToLatest();
+        if (mounted && _keyboardInset > 0) _scrollToLatest();
       });
     }
   }
 
-  void _jumpToLatest() {
+  void _scrollToLatest() {
     if (!mounted || !_scroll.hasClients) return;
     final position = _scroll.position;
     if (position.hasContentDimensions &&
-        position.pixels != position.maxScrollExtent) {
-      position.jumpTo(position.maxScrollExtent);
+        position.pixels != position.minScrollExtent) {
+      if (MediaQuery.disableAnimationsOf(context)) {
+        position.jumpTo(position.minScrollExtent);
+        return;
+      }
+      position.animateTo(
+        position.minScrollExtent,
+        duration: const Duration(milliseconds: 180),
+        curve: Curves.easeOutCubic,
+      );
     }
   }
 
@@ -130,7 +131,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
     setState(() => _messages.add(message));
     widget.onSend(message);
     _draft.clear();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _jumpToLatest());
+    WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToLatest());
   }
 
   @override
@@ -143,14 +144,14 @@ class _ConversationScreenState extends State<ConversationScreen> {
   @override
   Widget build(BuildContext context) {
     final colors = VibicPalette.of(context);
-    final keyboardOpen = _keyboardInset > 0;
-    final composerBottom = keyboardOpen ? 16.0 : 13.0;
+    final keyboardProgress = math.min(_keyboardInset / 64, 1.0);
+    final composerBottom = 13.0 + 3.0 * keyboardProgress;
     final composerHeight = math.max(
       52.0,
       MediaQuery.textScalerOf(context).scale(_Composer.fontSize) * 1.25 + 12,
     );
     return ScreenFrame(
-      minimum: EdgeInsets.only(top: 45, bottom: keyboardOpen ? 0 : 24),
+      minimum: EdgeInsets.only(top: 45, bottom: 24 * (1 - keyboardProgress)),
       child: Column(
         children: [
           _ConversationHeader(widget.chat),
@@ -186,7 +187,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
             child: Stack(
               fit: StackFit.expand,
               children: [
-                _history(colors, keyboardOpen, composerBottom + composerHeight),
+                _history(colors, composerBottom + composerHeight),
                 Positioned(
                   left: 12,
                   right: 12,
@@ -202,60 +203,29 @@ class _ConversationScreenState extends State<ConversationScreen> {
     );
   }
 
-  Widget _history(
-    VibicPalette colors,
-    bool keyboardOpen,
-    double composerInset,
-  ) {
-    final padding = EdgeInsets.fromLTRB(16, 23, 16, 10 + composerInset);
-    final messages = <Widget>[
-      Center(
-        child: Text(
-          'Сегодня, 19 ноября',
-          style: TextStyle(fontSize: 12, color: colors[VibicColor.mutedText]),
-        ),
-      ),
-      SizedBox(height: keyboardOpen ? 16 : 48),
-      for (var index = 0; index < _messages.length; index++)
-        Padding(
-          padding: EdgeInsets.only(bottom: _messageSpacing(index)),
-          child: _MessageBubble(
-            _messages[index],
-            onActions: () => _actions(index),
+  Widget _history(VibicPalette colors, double composerInset) {
+    return ListView(
+      controller: _scroll,
+      reverse: true,
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.manual,
+      padding: EdgeInsets.fromLTRB(16, 23, 16, 10 + composerInset),
+      children: [
+        for (var index = _messages.length - 1; index >= 0; index--)
+          Padding(
+            padding: EdgeInsets.only(bottom: _messageSpacing(index)),
+            child: _MessageBubble(
+              _messages[index],
+              onActions: () => _actions(index),
+            ),
+          ),
+        const SizedBox(height: 48),
+        Center(
+          child: Text(
+            'Сегодня, 19 ноября',
+            style: TextStyle(fontSize: 12, color: colors[VibicColor.mutedText]),
           ),
         ),
-    ];
-
-    return NotificationListener<ScrollStartNotification>(
-      onNotification: (notification) {
-        if (notification.depth == 0 && notification.dragDetails != null) {
-          _followKeyboard = false;
-        }
-        return false;
-      },
-      child: LayoutBuilder(
-        builder: (context, constraints) => ListView(
-          controller: _scroll,
-          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.manual,
-          padding: padding,
-          children: keyboardOpen
-              ? [
-                  ConstrainedBox(
-                    constraints: BoxConstraints(
-                      minHeight: math.max(
-                        0,
-                        constraints.maxHeight - padding.vertical,
-                      ),
-                    ),
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.end,
-                      children: messages,
-                    ),
-                  ),
-                ]
-              : messages,
-        ),
-      ),
+      ],
     );
   }
 

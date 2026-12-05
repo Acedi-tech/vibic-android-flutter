@@ -257,10 +257,14 @@ void main() {
       addTearDown(tester.view.resetViewInsets);
 
       await tester.tap(input);
-      for (final inset in [120.0, 300.0]) {
+      var previousBottom = tester.getBottomLeft(latest).dy;
+      for (final inset in [8.0, 32.0, 120.0, 300.0]) {
         tester.view.viewInsets = FakeViewPadding(bottom: inset);
         await tester.pumpAndSettle();
-        expect(controller.position.extentAfter, 0);
+        expect(controller.position.extentBefore, 0);
+        final bottom = tester.getBottomLeft(latest).dy;
+        expect(bottom, lessThan(previousBottom));
+        previousBottom = bottom;
         expect(
           tester.getBottomLeft(latest).dy,
           lessThan(tester.getTopLeft(input).dy),
@@ -269,13 +273,13 @@ void main() {
 
       await tester.drag(history, const Offset(0, 150));
       await tester.pumpAndSettle();
-      expect(controller.position.extentAfter, greaterThan(0));
+      expect(controller.position.extentBefore, greaterThan(0));
       expect(tester.widget<EditableText>(editable).focusNode.hasFocus, isTrue);
       expect(tester.testTextInput.isVisible, isTrue);
 
       tester.view.viewInsets = const FakeViewPadding(bottom: 320);
       await tester.pumpAndSettle();
-      expect(controller.position.extentAfter, greaterThan(0));
+      expect(controller.position.extentBefore, greaterThan(0));
 
       await tester.drag(history, const Offset(0, -120));
       await tester.pumpAndSettle();
@@ -285,7 +289,7 @@ void main() {
       await tester.testTextInput.receiveAction(TextInputAction.send);
       await tester.pumpAndSettle();
       expect(find.text('Сообщение с клавиатуры'), findsOneWidget);
-      expect(controller.position.extentAfter, 0);
+      expect(controller.position.extentBefore, 0);
       expect(tester.widget<EditableText>(editable).focusNode.hasFocus, isTrue);
       expect(tester.testTextInput.isVisible, isTrue);
     },

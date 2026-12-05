@@ -50,7 +50,6 @@ class _ChatsScreenState extends State<ChatsScreen> {
         chat: chat,
         sent: _sent[chat] ?? const [],
         pinnedIndices: _pins.putIfAbsent(chat, () => []),
-        scrollToLatest: replace,
         onForward: (message) => _forward(chat, message),
         onSend: (message) {
           setState(() {
