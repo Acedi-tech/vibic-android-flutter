@@ -153,16 +153,19 @@ class ScreenFrame extends StatelessWidget {
     required this.child,
     this.minimum = const EdgeInsets.only(top: 45, bottom: 24),
     this.insetBottom = true,
+    this.resizeForKeyboard = true,
     super.key,
   });
 
   final Widget child;
   final EdgeInsets minimum;
   final bool insetBottom;
+  final bool resizeForKeyboard;
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      resizeToAvoidBottomInset: resizeForKeyboard,
       body: SafeArea(
         bottom: insetBottom,
         minimum: minimum,

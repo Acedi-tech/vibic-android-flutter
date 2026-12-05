@@ -131,9 +131,6 @@ class _ConversationScreenState extends State<ConversationScreen> {
     final keyboardInset = MediaQuery.viewInsetsOf(context).bottom;
     final closedBottom =
         math.max(24.0, MediaQuery.viewPaddingOf(context).bottom) + 13;
-    final keyboardProgress = math.min(keyboardInset / 64, 1.0);
-    final composerBottom =
-        closedBottom + (16 - closedBottom) * keyboardProgress;
     final composerHeight = math.max(
       52.0,
       MediaQuery.textScalerOf(context).scale(_Composer.fontSize) * 1.25 + 12,
@@ -141,6 +138,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
     return ScreenFrame(
       minimum: const EdgeInsets.only(top: 45),
       insetBottom: false,
+      resizeForKeyboard: false,
       child: Column(
         children: [
           _ConversationHeader(widget.chat),
@@ -173,20 +171,46 @@ class _ConversationScreenState extends State<ConversationScreen> {
               ),
             ),
           Expanded(
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                _history(colors, composerBottom + composerHeight),
-                Positioned(
-                  left: 12,
-                  right: 12,
-                  bottom: composerBottom,
-                  height: composerHeight,
-                  child: RepaintBoundary(
-                    child: _Composer(controller: _draft, onSend: _send),
+            child: TweenAnimationBuilder<double>(
+              tween: Tween(end: keyboardInset),
+              duration: MediaQuery.disableAnimationsOf(context)
+                  ? Duration.zero
+                  : const Duration(milliseconds: 55),
+              curve: Curves.easeOutCubic,
+              child: RepaintBoundary(
+                child: _Composer(controller: _draft, onSend: _send),
+              ),
+              builder: (context, animatedInset, composer) {
+                const clearance = 16.0;
+                // Follow large system changes promptly. Smooth the last few
+                // pixels without letting the composer fall behind the keyboard.
+                final inset = animatedInset
+                    .clamp(
+                      math.max(0.0, keyboardInset - clearance),
+                      keyboardInset + clearance,
+                    )
+                    .toDouble();
+                final composerBottom = math.max(
+                  clearance,
+                  closedBottom - inset,
+                );
+                return Padding(
+                  padding: EdgeInsets.only(bottom: inset),
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      _history(colors, composerBottom + composerHeight),
+                      Positioned(
+                        left: 12,
+                        right: 12,
+                        bottom: composerBottom,
+                        height: composerHeight,
+                        child: composer!,
+                      ),
+                    ],
                   ),
-                ),
-              ],
+                );
+              },
             ),
           ),
         ],

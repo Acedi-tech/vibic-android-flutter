@@ -255,19 +255,33 @@ void main() {
       addTearDown(tester.view.resetViewInsets);
 
       await tester.tap(input);
-      var previousBottom = tester.getBottomLeft(latest).dy;
-      for (final inset in [8.0, 32.0, 120.0, 300.0]) {
+      final closedMessageBottom = tester.getBottomLeft(latest).dy;
+      final closedInputBottom = tester.getBottomLeft(input).dy;
+      for (final inset in [8.0, 21.0, 22.0, 32.0, 120.0, 300.0]) {
         tester.view.viewInsets = FakeViewPadding(bottom: inset);
         await tester.pumpAndSettle();
         expect(controller.position.extentBefore, 0);
-        final bottom = tester.getBottomLeft(latest).dy;
-        expect(bottom, lessThan(previousBottom));
-        previousBottom = bottom;
+        // At rest the composer clears the screen edge by 37 dp; it starts
+        // following the keyboard when there is only the 16 dp gap left.
+        final movement = inset > 21 ? inset - 21 : 0;
+        expect(tester.getBottomLeft(latest).dy, closedMessageBottom - movement);
+        expect(tester.getBottomLeft(input).dy, closedInputBottom - movement);
         expect(
           tester.getBottomLeft(latest).dy,
           lessThan(tester.getTopLeft(input).dy),
         );
       }
+
+      final beforeFinalInset = tester.getBottomLeft(input).dy;
+      tester.view.viewInsets = const FakeViewPadding(bottom: 316);
+      await tester.pump();
+      expect(tester.getBottomLeft(input).dy, beforeFinalInset);
+      await tester.pump(const Duration(milliseconds: 20));
+      final duringFinalInset = tester.getBottomLeft(input).dy;
+      expect(duringFinalInset, lessThan(beforeFinalInset));
+      expect(duringFinalInset, greaterThan(beforeFinalInset - 16));
+      await tester.pumpAndSettle();
+      expect(tester.getBottomLeft(input).dy, beforeFinalInset - 16);
 
       await tester.drag(history, const Offset(0, 150));
       await tester.pumpAndSettle();
