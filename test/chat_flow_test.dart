@@ -97,6 +97,35 @@ void main() {
       );
     },
   );
+  testWidgets('new chat opens from the plus button and can message a contact', (
+    tester,
+  ) async {
+    await openPreview(tester);
+    await tester.tap(find.byTooltip('Новый чат'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Новый чат'), findsOneWidget);
+    expect(find.text('Сообщество'), findsOneWidget);
+    expect(find.text('Вайб'), findsOneWidget);
+    expect(find.text('была сегодня в 10:08'), findsOneWidget);
+    expect(tester.getTopLeft(find.byType(TextField)), const Offset(16, 102));
+    expect(tester.getSize(find.byType(TextField)), const Size(358, 42));
+
+    await tester.enterText(find.byType(TextField), '  МАРИЯ ');
+    await tester.pumpAndSettle();
+    expect(find.text('Анна Петрова'), findsNothing);
+    await tester.tap(find.text('Мария'));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(find.byType(TextField), 'Привет, Мария!');
+    await tester.pump();
+    await tester.tap(find.byTooltip('Отправить'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Назад'));
+    await tester.pumpAndSettle();
+    expect(find.text('Привет, Мария!'), findsOneWidget);
+  });
+
   testWidgets('search works within the selected chat filter', (tester) async {
     await openPreview(tester, width: 320);
     expect(find.text('Анна Петрова'), findsOneWidget);

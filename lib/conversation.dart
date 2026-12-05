@@ -35,10 +35,9 @@ class _ConversationScreenState extends State<ConversationScreen> {
   final _draft = TextEditingController();
   final _scroll = ScrollController();
   late final List<PreviewMessage> _messages = [
-    if (widget.chat.messages.isEmpty)
-      PreviewMessage(widget.chat.preview, widget.chat.time)
-    else
-      ...widget.chat.messages,
+    if (widget.chat.messages.isEmpty && widget.chat.preview.isNotEmpty)
+      PreviewMessage(widget.chat.preview, widget.chat.time),
+    ...widget.chat.messages,
     ...widget.sent,
   ];
 

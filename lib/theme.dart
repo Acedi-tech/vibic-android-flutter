@@ -42,7 +42,18 @@ enum VibicColor {
   playIcon(Color(0xfff9f7fa)),
   composeIcon(Colors.white),
   searchIcon(Color(0xffb1aab7)),
-  emojiIcon(Color(0xffbbb2c1));
+  emojiIcon(Color(0xffbbb2c1)),
+  newChatText(Color(0xfff8f6fc)),
+  newChatSecondaryText(Color(0xffb4acbd)),
+  newChatSearch(Color(0xff242227)),
+  newChatOnline(Color(0xff81d4ad)),
+  newChatBackIcon(Color(0xfff8f5fa)),
+  communityCard(Color(0xff312639)),
+  communityIconBackground(Color(0xff59406a)),
+  communityAccent(Color(0xffd1a6fa)),
+  vibeCard(Color(0xff272837)),
+  vibeIconBackground(Color(0xff41425d)),
+  vibeAccent(Color(0xffbdbbf7));
 
   const VibicColor(this.dark);
 
@@ -112,6 +123,13 @@ class AssetIcon extends StatelessWidget {
     'plus': VibicColor.composeIcon,
     'search': VibicColor.searchIcon,
     'smile': VibicColor.emojiIcon,
+    'new-chat-back': VibicColor.newChatBackIcon,
+    'new-chat-back-background': VibicColor.chatMenu,
+    'new-chat-search': VibicColor.newChatSecondaryText,
+    'new-chat-users': VibicColor.communityAccent,
+    'new-chat-community-arrow': VibicColor.communityAccent,
+    'new-chat-megaphone': VibicColor.vibeAccent,
+    'new-chat-vibe-arrow': VibicColor.vibeAccent,
   };
 
   @override
@@ -131,15 +149,20 @@ class AssetIcon extends StatelessWidget {
 }
 
 class ScreenFrame extends StatelessWidget {
-  const ScreenFrame({required this.child, super.key});
+  const ScreenFrame({
+    required this.child,
+    this.minimum = const EdgeInsets.only(top: 45, bottom: 24),
+    super.key,
+  });
 
   final Widget child;
+  final EdgeInsets minimum;
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       body: SafeArea(
-        minimum: const EdgeInsets.only(top: 45, bottom: 24),
+        minimum: minimum,
         child: Center(
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 520),
@@ -152,20 +175,20 @@ class ScreenFrame extends StatelessWidget {
 }
 
 class ChatAvatar extends StatelessWidget {
-  const ChatAvatar(this.chat, {this.size = 51, super.key});
+  const ChatAvatar(this.chat, {this.size = 51, this.image, super.key});
 
   final PreviewChat chat;
   final double size;
+  final String? image;
 
   @override
   Widget build(BuildContext context) {
+    final avatar = image ?? chat.image;
     return CircleAvatar(
       radius: size / 2,
-      backgroundImage: chat.image == null
-          ? null
-          : AssetImage('assets/${chat.image}'),
+      backgroundImage: avatar == null ? null : AssetImage('assets/$avatar'),
       backgroundColor: chat.avatarColor,
-      child: chat.image == null
+      child: avatar == null
           ? Text(
               chat.initials ?? '',
               style: TextStyle(

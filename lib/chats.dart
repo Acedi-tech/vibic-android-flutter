@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'conversation.dart';
 import 'demo_chats.dart';
+import 'new_chat.dart';
 import 'theme.dart';
 
 enum ChatFilter {
@@ -23,11 +24,12 @@ class ChatsScreen extends StatefulWidget {
 class _ChatsScreenState extends State<ChatsScreen> {
   ChatFilter _filter = ChatFilter.all;
   String _query = '';
+  final _chats = [...demoChats];
   final _pins = <PreviewChat, List<int>>{};
   final _sent = <PreviewChat, List<PreviewMessage>>{};
 
   Iterable<PreviewChat> get _filteredChats {
-    return demoChats.where((chat) {
+    return _chats.where((chat) {
       final matchesFilter = switch (_filter) {
         ChatFilter.all => true,
         ChatFilter.personal => chat.type == ChatType.personal,
@@ -51,7 +53,10 @@ class _ChatsScreenState extends State<ChatsScreen> {
         scrollToLatest: replace,
         onForward: (message) => _forward(chat, message),
         onSend: (message) {
-          setState(() => _sent.putIfAbsent(chat, () => []).add(message));
+          setState(() {
+            if (!_chats.contains(chat)) _chats.add(chat);
+            _sent.putIfAbsent(chat, () => []).add(message);
+          });
         },
       ),
     );
@@ -64,7 +69,9 @@ class _ChatsScreenState extends State<ChatsScreen> {
 
   Future<void> _forward(PreviewChat source, PreviewMessage message) async {
     final destination = await Navigator.of(context).push<PreviewChat>(
-      MaterialPageRoute(builder: (_) => _RecipientPicker(sent: _sent)),
+      MaterialPageRoute(
+        builder: (_) => _RecipientPicker(chats: _chats, sent: _sent),
+      ),
     );
     if (!mounted || destination == null) return;
     final now = TimeOfDay.now();
@@ -81,21 +88,9 @@ class _ChatsScreenState extends State<ChatsScreen> {
   }
 
   Future<void> _pickChat() async {
-    final chat = await showModalBottomSheet<PreviewChat>(
-      context: context,
-      builder: (context) => SafeArea(
-        child: ListView(
-          shrinkWrap: true,
-          children: [
-            for (final chat in demoChats)
-              ListTile(
-                leading: ChatAvatar(chat),
-                title: Text(chat.name),
-                onTap: () => Navigator.pop(context, chat),
-              ),
-          ],
-        ),
-      ),
+    FocusManager.instance.primaryFocus?.unfocus();
+    final chat = await Navigator.of(context).push<PreviewChat>(
+      MaterialPageRoute(builder: (_) => const NewChatScreen()),
     );
     if (mounted && chat != null) _openChat(chat);
   }
@@ -223,7 +218,7 @@ class _ChatsScreenState extends State<ChatsScreen> {
                 dimension: 54,
                 child: FloatingActionButton(
                   onPressed: _pickChat,
-                  tooltip: 'Выбрать чат',
+                  tooltip: 'Новый чат',
                   backgroundColor: colors[VibicColor.composeAction],
                   elevation: 2,
                   shape: const CircleBorder(),
@@ -431,7 +426,8 @@ class _NavigationItem extends StatelessWidget {
 }
 
 class _RecipientPicker extends StatefulWidget {
-  const _RecipientPicker({required this.sent});
+  const _RecipientPicker({required this.chats, required this.sent});
+  final List<PreviewChat> chats;
   final Map<PreviewChat, List<PreviewMessage>> sent;
 
   @override
@@ -444,7 +440,7 @@ class _RecipientPickerState extends State<_RecipientPicker> {
   @override
   Widget build(BuildContext context) {
     final colors = VibicPalette.of(context);
-    final matches = demoChats
+    final matches = widget.chats
         .where((c) => c.name.toLowerCase().contains(query))
         .toList();
     return ScreenFrame(
