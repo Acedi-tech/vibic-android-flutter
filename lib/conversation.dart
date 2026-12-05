@@ -34,6 +34,8 @@ class _ConversationScreenState extends State<ConversationScreen> {
   int _shownPin = 0;
   final _draft = TextEditingController();
   final _scroll = ScrollController();
+  double _keyboardInset = 0;
+  bool _followKeyboard = false;
   late final List<PreviewMessage> _messages = [
     if (widget.chat.messages.isEmpty && widget.chat.preview.isNotEmpty)
       PreviewMessage(widget.chat.preview, widget.chat.time),
@@ -47,10 +49,31 @@ class _ConversationScreenState extends State<ConversationScreen> {
     if (widget.pinnedIndices.isNotEmpty)
       _shownPin = widget.pinnedIndices.length - 1;
     if (widget.scrollToLatest) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _jumpToLatest());
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final inset = MediaQuery.viewInsetsOf(context).bottom;
+    if (inset == _keyboardInset) return;
+    if (_keyboardInset == 0) _followKeyboard = true;
+    _keyboardInset = inset;
+
+    if (_keyboardInset > 0 && _followKeyboard) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (_scroll.hasClients)
-          _scroll.jumpTo(_scroll.position.maxScrollExtent);
+        if (_keyboardInset > 0 && _followKeyboard) _jumpToLatest();
       });
+    }
+  }
+
+  void _jumpToLatest() {
+    if (!mounted || !_scroll.hasClients) return;
+    final position = _scroll.position;
+    if (position.hasContentDimensions &&
+        position.pixels != position.maxScrollExtent) {
+      position.jumpTo(position.maxScrollExtent);
     }
   }
 
@@ -106,10 +129,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
     setState(() => _messages.add(message));
     widget.onSend(message);
     _draft.clear();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !_scroll.hasClients) return;
-      _scroll.jumpTo(_scroll.position.maxScrollExtent);
-    });
+    WidgetsBinding.instance.addPostFrameCallback((_) => _jumpToLatest());
   }
 
   @override
@@ -122,7 +142,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
   @override
   Widget build(BuildContext context) {
     final colors = VibicPalette.of(context);
-    final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 0;
+    final keyboardOpen = _keyboardInset > 0;
     return ScreenFrame(
       minimum: EdgeInsets.only(top: 45, bottom: keyboardOpen ? 0 : 24),
       child: Column(
@@ -186,27 +206,35 @@ class _ConversationScreenState extends State<ConversationScreen> {
         ),
     ];
 
-    return LayoutBuilder(
-      builder: (context, constraints) => ListView(
-        controller: _scroll,
-        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-        padding: padding,
-        children: keyboardOpen
-            ? [
-                ConstrainedBox(
-                  constraints: BoxConstraints(
-                    minHeight: math.max(
-                      0,
-                      constraints.maxHeight - padding.vertical,
+    return NotificationListener<ScrollStartNotification>(
+      onNotification: (notification) {
+        if (notification.depth == 0 && notification.dragDetails != null) {
+          _followKeyboard = false;
+        }
+        return false;
+      },
+      child: LayoutBuilder(
+        builder: (context, constraints) => ListView(
+          controller: _scroll,
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.manual,
+          padding: padding,
+          children: keyboardOpen
+              ? [
+                  ConstrainedBox(
+                    constraints: BoxConstraints(
+                      minHeight: math.max(
+                        0,
+                        constraints.maxHeight - padding.vertical,
+                      ),
+                    ),
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.end,
+                      children: messages,
                     ),
                   ),
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.end,
-                    children: messages,
-                  ),
-                ),
-              ]
-            : messages,
+                ]
+              : messages,
+        ),
       ),
     );
   }
@@ -313,7 +341,7 @@ class _Composer extends StatelessWidget {
               child: TextField(
                 controller: controller,
                 textInputAction: TextInputAction.send,
-                onSubmitted: (_) => onSend(),
+                onEditingComplete: onSend,
                 decoration: InputDecoration(
                   hintText: 'Сообщение',
                   hintStyle: TextStyle(color: colors[VibicColor.secondaryText]),

@@ -237,6 +237,55 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets(
+    'opening the keyboard reveals the latest message and keeps focus',
+    (tester) async {
+      await openPreview(tester);
+      await tester.tap(find.text('Анна Петрова'));
+      await tester.pumpAndSettle();
+
+      final history = find.byType(ListView);
+      final input = find.byType(TextField);
+      final latest = find.text('Встретимся у входа в семь?');
+      final editable = find.byType(EditableText);
+      final controller = tester.widget<ListView>(history).controller!;
+      addTearDown(tester.view.resetViewInsets);
+
+      await tester.tap(input);
+      for (final inset in [120.0, 300.0]) {
+        tester.view.viewInsets = FakeViewPadding(bottom: inset);
+        await tester.pumpAndSettle();
+        expect(controller.position.extentAfter, 0);
+        expect(
+          tester.getBottomLeft(latest).dy,
+          lessThan(tester.getTopLeft(input).dy),
+        );
+      }
+
+      await tester.drag(history, const Offset(0, 150));
+      await tester.pumpAndSettle();
+      expect(controller.position.extentAfter, greaterThan(0));
+      expect(tester.widget<EditableText>(editable).focusNode.hasFocus, isTrue);
+      expect(tester.testTextInput.isVisible, isTrue);
+
+      tester.view.viewInsets = const FakeViewPadding(bottom: 320);
+      await tester.pumpAndSettle();
+      expect(controller.position.extentAfter, greaterThan(0));
+
+      await tester.drag(history, const Offset(0, -120));
+      await tester.pumpAndSettle();
+      expect(tester.testTextInput.isVisible, isTrue);
+
+      await tester.enterText(input, 'Сообщение с клавиатуры');
+      await tester.testTextInput.receiveAction(TextInputAction.send);
+      await tester.pumpAndSettle();
+      expect(find.text('Сообщение с клавиатуры'), findsOneWidget);
+      expect(controller.position.extentAfter, 0);
+      expect(tester.widget<EditableText>(editable).focusNode.hasFocus, isTrue);
+      expect(tester.testTextInput.isVisible, isTrue);
+    },
+  );
+
   testWidgets('opening a chat and sending text updates the preview', (
     tester,
   ) async {
