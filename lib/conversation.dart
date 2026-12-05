@@ -1,5 +1,4 @@
 import 'dart:math' as math;
-import 'dart:ui' show ImageFilter;
 
 import 'package:material_ui/material_ui.dart';
 
@@ -33,7 +32,6 @@ class _ConversationScreenState extends State<ConversationScreen> {
   int _shownPin = 0;
   final _draft = TextEditingController();
   final _scroll = ScrollController();
-  double _keyboardInset = 0;
   late final List<PreviewMessage> _messages = [
     if (widget.chat.messages.isEmpty && widget.chat.preview.isNotEmpty)
       PreviewMessage(widget.chat.preview, widget.chat.time),
@@ -46,20 +44,6 @@ class _ConversationScreenState extends State<ConversationScreen> {
     super.initState();
     if (widget.pinnedIndices.isNotEmpty)
       _shownPin = widget.pinnedIndices.length - 1;
-  }
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    final inset = MediaQuery.viewInsetsOf(context).bottom;
-    final opening = _keyboardInset == 0 && inset > 0;
-    _keyboardInset = inset;
-
-    if (opening) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && _keyboardInset > 0) _scrollToLatest();
-      });
-    }
   }
 
   void _scrollToLatest() {
@@ -144,14 +128,19 @@ class _ConversationScreenState extends State<ConversationScreen> {
   @override
   Widget build(BuildContext context) {
     final colors = VibicPalette.of(context);
-    final keyboardProgress = math.min(_keyboardInset / 64, 1.0);
-    final composerBottom = 13.0 + 3.0 * keyboardProgress;
+    final keyboardInset = MediaQuery.viewInsetsOf(context).bottom;
+    final closedBottom =
+        math.max(24.0, MediaQuery.viewPaddingOf(context).bottom) + 13;
+    final keyboardProgress = math.min(keyboardInset / 64, 1.0);
+    final composerBottom =
+        closedBottom + (16 - closedBottom) * keyboardProgress;
     final composerHeight = math.max(
       52.0,
       MediaQuery.textScalerOf(context).scale(_Composer.fontSize) * 1.25 + 12,
     );
     return ScreenFrame(
-      minimum: EdgeInsets.only(top: 45, bottom: 24 * (1 - keyboardProgress)),
+      minimum: const EdgeInsets.only(top: 45),
+      insetBottom: false,
       child: Column(
         children: [
           _ConversationHeader(widget.chat),
@@ -193,7 +182,9 @@ class _ConversationScreenState extends State<ConversationScreen> {
                   right: 12,
                   bottom: composerBottom,
                   height: composerHeight,
-                  child: _Composer(controller: _draft, onSend: _send),
+                  child: RepaintBoundary(
+                    child: _Composer(controller: _draft, onSend: _send),
+                  ),
                 ),
               ],
             ),
@@ -207,6 +198,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
     return ListView(
       controller: _scroll,
       reverse: true,
+      physics: const _HistoryScrollPhysics(),
       keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.manual,
       padding: EdgeInsets.fromLTRB(16, 23, 16, 10 + composerInset),
       children: [
@@ -233,6 +225,40 @@ class _ConversationScreenState extends State<ConversationScreen> {
     final next = index + 1;
     if (next == _messages.length) return 14;
     return _messages[next].type == MessageType.photo ? 4 : 14;
+  }
+}
+
+class _HistoryScrollPhysics extends ScrollPhysics {
+  const _HistoryScrollPhysics({super.parent});
+
+  @override
+  _HistoryScrollPhysics applyTo(ScrollPhysics? ancestor) =>
+      _HistoryScrollPhysics(parent: buildParent(ancestor));
+
+  @override
+  double adjustPositionForNewDimensions({
+    required ScrollMetrics oldPosition,
+    required ScrollMetrics newPosition,
+    required bool isScrolling,
+    required double velocity,
+  }) {
+    if (!isScrolling &&
+        !oldPosition.outOfRange &&
+        oldPosition.extentBefore > 0.5 &&
+        oldPosition.viewportDimension != newPosition.viewportDimension) {
+      // In a reversed history, keep the top visible messages in place while
+      // the keyboard changes the viewport's height.
+      return (newPosition.maxScrollExtent - oldPosition.extentAfter).clamp(
+        newPosition.minScrollExtent,
+        newPosition.maxScrollExtent,
+      );
+    }
+    return super.adjustPositionForNewDimensions(
+      oldPosition: oldPosition,
+      newPosition: newPosition,
+      isScrolling: isScrolling,
+      velocity: velocity,
+    );
   }
 }
 
@@ -307,82 +333,67 @@ class _Composer extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = VibicPalette.of(context);
-    final radius = BorderRadius.circular(25);
-    return ClipRRect(
-      borderRadius: radius,
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            color: colors[VibicColor.composer].withValues(alpha: 0.82),
-            borderRadius: radius,
-          ),
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(7, 2, 9, 2),
-            child: Row(
-              children: [
-                DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: colors[VibicColor.attachmentButton],
-                    shape: BoxShape.circle,
-                  ),
-                  child: const _PreviewIcon(
-                    label: 'Вложение',
-                    size: 36,
-                    icon: AssetIcon('attach', 20),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: TextField(
-                    controller: controller,
-                    textInputAction: TextInputAction.send,
-                    onEditingComplete: onSend,
-                    style: const TextStyle(fontSize: fontSize, height: 1.25),
-                    decoration: InputDecoration(
-                      hintText: 'Сообщение',
-                      hintStyle: TextStyle(
-                        color: colors[VibicColor.secondaryText],
-                      ),
-                      isCollapsed: true,
-                      border: InputBorder.none,
-                    ),
-                  ),
-                ),
-                ValueListenableBuilder<TextEditingValue>(
-                  valueListenable: controller,
-                  builder: (context, value, child) {
-                    if (value.text.trim().isNotEmpty) {
-                      return IconButton(
-                        tooltip: 'Отправить',
-                        onPressed: onSend,
-                        icon: Icon(
-                          Icons.send_rounded,
-                          color: colors[VibicColor.accent],
-                        ),
-                      );
-                    }
-                    return const Row(
-                      children: [
-                        _PreviewIcon(
-                          label: 'Эмодзи',
-                          icon: AssetIcon('smile', 22),
-                        ),
-                        _PreviewIcon(
-                          label: 'Камера',
-                          icon: AssetIcon('camera', 22),
-                        ),
-                        _PreviewIcon(
-                          label: 'Микрофон',
-                          icon: AssetIcon('mic', 22),
-                        ),
-                      ],
-                    );
-                  },
-                ),
-              ],
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: colors[VibicColor.composer].withValues(alpha: 0.88),
+        borderRadius: BorderRadius.circular(25),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(7, 2, 9, 2),
+        child: Row(
+          children: [
+            DecoratedBox(
+              decoration: BoxDecoration(
+                color: colors[VibicColor.attachmentButton],
+                shape: BoxShape.circle,
+              ),
+              child: const _PreviewIcon(
+                label: 'Вложение',
+                size: 36,
+                icon: AssetIcon('attach', 20),
+              ),
             ),
-          ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: TextField(
+                controller: controller,
+                textInputAction: TextInputAction.send,
+                onEditingComplete: onSend,
+                style: const TextStyle(fontSize: fontSize, height: 1.25),
+                decoration: InputDecoration(
+                  hintText: 'Сообщение',
+                  hintStyle: TextStyle(color: colors[VibicColor.secondaryText]),
+                  isCollapsed: true,
+                  border: InputBorder.none,
+                ),
+              ),
+            ),
+            ValueListenableBuilder<TextEditingValue>(
+              valueListenable: controller,
+              builder: (context, value, child) {
+                if (value.text.trim().isNotEmpty) {
+                  return IconButton(
+                    tooltip: 'Отправить',
+                    onPressed: onSend,
+                    icon: Icon(
+                      Icons.send_rounded,
+                      color: colors[VibicColor.accent],
+                    ),
+                  );
+                }
+                return const Row(
+                  children: [
+                    _PreviewIcon(label: 'Эмодзи', icon: AssetIcon('smile', 22)),
+                    _PreviewIcon(
+                      label: 'Камера',
+                      icon: AssetIcon('camera', 22),
+                    ),
+                    _PreviewIcon(label: 'Микрофон', icon: AssetIcon('mic', 22)),
+                  ],
+                );
+              },
+            ),
+          ],
         ),
       ),
     );

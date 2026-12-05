@@ -1,6 +1,8 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:vibic_flutter_preview/conversation.dart';
+import 'package:vibic_flutter_preview/demo_chats.dart';
 import 'package:vibic_flutter_preview/login.dart';
 import 'package:vibic_flutter_preview/main.dart';
 import 'package:vibic_flutter_preview/new_chat.dart';
@@ -209,15 +211,11 @@ void main() {
             widget is DecoratedBox &&
             widget.decoration is BoxDecoration &&
             (widget.decoration as BoxDecoration).color ==
-                VibicColor.composer.dark.withValues(alpha: 0.82),
+                VibicColor.composer.dark.withValues(alpha: 0.88),
       ),
     );
     expect(tester.getRect(composer).bottom, 844 - 300 - 16);
     expect(tester.getRect(find.byType(ListView)).bottom, 844 - 300);
-    expect(
-      find.ancestor(of: composer, matching: find.byType(BackdropFilter)),
-      findsOneWidget,
-    );
 
     const message = 'Привет';
     await tester.enterText(find.byType(TextField), message);
@@ -294,6 +292,54 @@ void main() {
       expect(tester.testTextInput.isVisible, isTrue);
     },
   );
+
+  testWidgets('opening and closing the keyboard preserves an older message', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetViewInsets);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ConversationScreen(
+          chat: PreviewChat(
+            name: 'Длинная переписка',
+            preview: '',
+            time: '',
+            messages: List.generate(
+              32,
+              (i) => PreviewMessage('Сообщение $i', '12:00'),
+            ),
+          ),
+          sent: const [],
+          pinnedIndices: [],
+          onSend: (_) {},
+          onForward: (_) {},
+        ),
+      ),
+    );
+    final history = find.byType(ListView);
+    final controller = tester.widget<ListView>(history).controller!;
+    controller.jumpTo(540);
+    await tester.pumpAndSettle();
+    final anchor = [for (var i = 0; i < 32; i++) find.text('Сообщение $i')]
+        .firstWhere(
+          (message) =>
+              message.evaluate().isNotEmpty &&
+              tester.getTopLeft(message).dy > 125 &&
+              tester.getTopLeft(message).dy < 240,
+        );
+    final initialY = tester.getTopLeft(anchor).dy;
+    await tester.tap(find.byType(TextField));
+    for (final inset in [8.0, 32.0, 120.0, 300.0, 120.0, 32.0, 0.0]) {
+      tester.view.viewInsets = FakeViewPadding(bottom: inset);
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(anchor).dy, closeTo(initialY, 1));
+      expect(controller.position.extentBefore, greaterThan(0));
+    }
+  });
 
   testWidgets('opening a chat and sending text updates the preview', (
     tester,

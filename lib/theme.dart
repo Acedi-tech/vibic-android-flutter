@@ -152,16 +152,19 @@ class ScreenFrame extends StatelessWidget {
   const ScreenFrame({
     required this.child,
     this.minimum = const EdgeInsets.only(top: 45, bottom: 24),
+    this.insetBottom = true,
     super.key,
   });
 
   final Widget child;
   final EdgeInsets minimum;
+  final bool insetBottom;
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       body: SafeArea(
+        bottom: insetBottom,
         minimum: minimum,
         child: Center(
           child: ConstrainedBox(
