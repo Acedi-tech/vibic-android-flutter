@@ -130,34 +130,36 @@ class _NewChatScreenState extends State<NewChatScreen> {
                   textAlignVertical: TextAlignVertical.center,
                 ),
                 const SizedBox(height: 17),
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Expanded(
-                      child: _CreationCard(
-                        title: 'Сообщество',
-                        icon: 'new-chat-users',
-                        arrow: 'new-chat-community-arrow',
-                        background: colors[VibicColor.communityCard],
-                        iconBackground:
-                            colors[VibicColor.communityIconBackground],
-                        accent: colors[VibicColor.communityAccent],
-                        onTap: _showUnavailable,
+                IntrinsicHeight(
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Expanded(
+                        child: _CreationCard(
+                          title: 'Сообщество',
+                          icon: 'new-chat-users',
+                          arrow: 'new-chat-community-arrow',
+                          background: colors[VibicColor.communityCard],
+                          iconBackground:
+                              colors[VibicColor.communityIconBackground],
+                          accent: colors[VibicColor.communityAccent],
+                          onTap: _showUnavailable,
+                        ),
                       ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: _CreationCard(
-                        title: 'Вайб',
-                        icon: 'new-chat-megaphone',
-                        arrow: 'new-chat-vibe-arrow',
-                        background: colors[VibicColor.vibeCard],
-                        iconBackground: colors[VibicColor.vibeIconBackground],
-                        accent: colors[VibicColor.vibeAccent],
-                        onTap: _showUnavailable,
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: _CreationCard(
+                          title: 'Вайб',
+                          icon: 'new-chat-megaphone',
+                          arrow: 'new-chat-vibe-arrow',
+                          background: colors[VibicColor.vibeCard],
+                          iconBackground: colors[VibicColor.vibeIconBackground],
+                          accent: colors[VibicColor.vibeAccent],
+                          onTap: _showUnavailable,
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
                 const SizedBox(height: 34),
                 Padding(
@@ -228,10 +230,10 @@ class _CreationCard extends StatelessWidget {
         child: Padding(
           padding: const EdgeInsets.fromLTRB(17, 18, 17, 26),
           child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Padding(
-                padding: const EdgeInsets.only(left: 1, right: 4),
+                padding: const EdgeInsets.symmetric(horizontal: 1),
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -256,6 +258,7 @@ class _CreationCard extends StatelessWidget {
               const SizedBox(height: 36),
               Text(
                 'Создать',
+                textAlign: TextAlign.center,
                 style: TextStyle(
                   color: accent,
                   fontSize: 13,
@@ -266,6 +269,7 @@ class _CreationCard extends StatelessWidget {
               const SizedBox(height: 3),
               Text(
                 title,
+                textAlign: TextAlign.center,
                 style: TextStyle(
                   color: colors[VibicColor.newChatText],
                   fontSize: 18,

@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vibic_flutter_preview/login.dart';
 import 'package:vibic_flutter_preview/main.dart';
+import 'package:vibic_flutter_preview/new_chat.dart';
 import 'package:vibic_flutter_preview/theme.dart';
 
 void main() {
@@ -124,6 +125,46 @@ void main() {
     await tester.tap(find.byTooltip('Назад'));
     await tester.pumpAndSettle();
     expect(find.text('Привет, Мария!'), findsOneWidget);
+  });
+
+  testWidgets('creation cards stay symmetric when a title wraps', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+
+    for (final (width, textScale) in [(390.0, 1.0), (320.0, 1.5)]) {
+      tester.view.physicalSize = Size(width, 844);
+      tester.platformDispatcher.textScaleFactorTestValue = textScale;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: vibicTheme(
+            brightness: Brightness.dark,
+            palette: const VibicPalette.dark(),
+          ),
+          home: const NewChatScreen(),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final communityTitle = find.text('Сообщество');
+      final vibeTitle = find.text('Вайб');
+      final communityCard = tester.getRect(
+        find.ancestor(of: communityTitle, matching: find.byType(InkWell)),
+      );
+      final vibeCard = tester.getRect(
+        find.ancestor(of: vibeTitle, matching: find.byType(InkWell)),
+      );
+      expect(communityCard.size, vibeCard.size);
+      expect(communityCard.top, vibeCard.top);
+      expect(vibeCard.left - communityCard.right, 10);
+      expect(communityCard.left, width - vibeCard.right);
+      expect(tester.widget<Text>(communityTitle).textAlign, TextAlign.center);
+      expect(tester.widget<Text>(vibeTitle).textAlign, TextAlign.center);
+      expect(tester.takeException(), isNull);
+    }
   });
 
   testWidgets('search works within the selected chat filter', (tester) async {
