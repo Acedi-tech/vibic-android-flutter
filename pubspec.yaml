@@ -1,0 +1,23 @@
+name: vibic_flutter_preview
+description: Review build of the first Vibic chat screens.
+publish_to: none
+version: 0.1.0+1
+environment:
+  sdk: ^3.13.0
+  flutter: '>=3.50.0'
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_svg: ^2.2.0
+  material_ui: ^1.11.7
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/
+  fonts:
+    - family: Inter
+      fonts:
+        - asset: assets/Inter.ttf

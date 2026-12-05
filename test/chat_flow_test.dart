@@ -1,0 +1,147 @@
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:vibic_flutter_preview/main.dart';
+
+void main() {
+  Future<void> openPreview(WidgetTester tester, {double width = 390}) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = Size(width, 844);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(const VibicApp());
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), '9990000000');
+    await tester.tap(find.text('Продолжить'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), '123456');
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets(
+    'invalid phone and code can be corrected; editing keeps the number',
+    (tester) async {
+      await tester.pumpWidget(const VibicApp());
+      await tester.tap(find.text('Продолжить'));
+      await tester.pumpAndSettle();
+      expect(find.text('Введите 10 цифр после +7'), findsOneWidget);
+      await tester.enterText(find.byType(TextField), '+7 999 000-00-00');
+      await tester.tap(find.text('Продолжить'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), '000000');
+      await tester.pump();
+      expect(find.text('Неверный код. Попробуйте 123456.'), findsOneWidget);
+      await tester.tap(find.text('Изменить номер'));
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        '999 000-00-00',
+      );
+    },
+  );
+  testWidgets('search works within the selected chat filter', (tester) async {
+    await openPreview(tester, width: 320);
+    expect(find.text('Анна Петрова'), findsOneWidget);
+    expect(find.text('Команда студии'), findsOneWidget);
+
+    await tester.tap(find.text('Сообщества'));
+    await tester.pumpAndSettle();
+    expect(find.text('Анна Петрова'), findsNothing);
+    expect(find.text('Команда студии'), findsOneWidget);
+
+    final search = find.byType(TextField);
+    await tester.enterText(search, '  ПЛАНЫ  ');
+    await tester.pumpAndSettle();
+    expect(find.text('Планы на выходные'), findsOneWidget);
+    expect(find.text('Команда студии'), findsNothing);
+
+    await tester.tap(find.text('Личные'));
+    await tester.pumpAndSettle();
+    expect(find.text('Чаты не найдены'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('opening a chat and sending text updates the preview', (
+    tester,
+  ) async {
+    await openPreview(tester);
+    await tester.tap(find.text('Анна Петрова'));
+    await tester.pumpAndSettle();
+    expect(find.text('в сети'), findsOneWidget);
+    expect(find.text('Встретимся у входа в семь?'), findsOneWidget);
+    expect(find.byTooltip('Отправить'), findsNothing);
+
+    await tester.enterText(find.byType(TextField), '  До встречи!  ');
+    await tester.pump();
+    await tester.tap(find.byTooltip('Отправить'));
+    await tester.pumpAndSettle();
+    expect(find.text('До встречи!'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Назад'));
+    await tester.pumpAndSettle();
+    expect(find.text('До встречи!'), findsOneWidget);
+
+    await tester.tap(find.text('Анна Петрова'));
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.text('До встречи!'),
+      160,
+      scrollable: find.descendant(
+        of: find.byType(ListView),
+        matching: find.byType(Scrollable),
+      ),
+    );
+    expect(find.text('До встречи!'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+  testWidgets(
+    'forwarding opens the destination and keeps the original author',
+    (tester) async {
+      await openPreview(tester);
+      await tester.tap(find.text('Анна Петрова'));
+      await tester.pumpAndSettle();
+      const text = 'Нашла классный маршрут на выходные. Посмотри!';
+      await tester.longPress(find.text(text));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Переслать'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), 'несуществующий');
+      await tester.pumpAndSettle();
+      expect(find.text('Чаты не найдены'), findsOneWidget);
+      await tester.enterText(find.byType(TextField), 'команда');
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Команда студии'));
+      await tester.pumpAndSettle();
+      expect(find.text('Переслано · Анна Петрова'), findsOneWidget);
+      expect(find.text(text), findsOneWidget);
+      await tester.tap(find.byTooltip('Назад'));
+      await tester.pumpAndSettle();
+      expect(find.text(text), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'a pinned message survives reopening the chat and can be unpinned',
+    (tester) async {
+      await openPreview(tester);
+      final anna = find.text('Анна Петрова');
+      await tester.tap(anna);
+      await tester.pumpAndSettle();
+      await tester.longPress(
+        find.text('Нашла классный маршрут на выходные. Посмотри!'),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Закрепить'));
+      await tester.pumpAndSettle();
+      expect(find.text('Закреплённое сообщение'), findsOneWidget);
+      await tester.tap(find.byTooltip('Назад'));
+      await tester.pumpAndSettle();
+      await tester.tap(anna);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Открепить сообщение'));
+      await tester.pumpAndSettle();
+      expect(find.text('Закреплённое сообщение'), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
+}

@@ -1,0 +1,134 @@
+import 'package:flutter/painting.dart';
+
+enum ChatType { personal, community }
+
+enum MessageType { text, photo, voice }
+
+class PreviewChat {
+  const PreviewChat({
+    required this.name,
+    required this.preview,
+    required this.time,
+    this.type = ChatType.personal,
+    this.image,
+    this.initials,
+    this.avatarColor = const Color(0xff4755a0),
+    this.initialsColor = const Color(0xfff9f7fa),
+    this.unread = 0,
+    this.pinned = false,
+    this.online = false,
+    this.messages = const [],
+  });
+
+  final String name;
+  final String preview;
+  final String time;
+  final ChatType type;
+  final String? image;
+  final String? initials;
+  final Color avatarColor;
+  final Color initialsColor;
+  final int unread;
+  final bool pinned;
+  final bool online;
+  final List<PreviewMessage> messages;
+}
+
+class PreviewMessage {
+  const PreviewMessage(
+    this.content,
+    this.time, {
+    this.type = MessageType.text,
+    this.outgoing = false,
+    this.read = false,
+    this.maxBubbleWidth,
+    this.forwardedFrom,
+  });
+
+  final String content;
+  final String time;
+  final MessageType type;
+  final bool outgoing;
+  final bool read;
+  final double? maxBubbleWidth;
+  final String? forwardedFrom;
+
+  String get preview => switch (type) {
+    MessageType.text => content,
+    MessageType.photo => 'Фотография',
+    MessageType.voice => 'Голосовое сообщение',
+  };
+}
+
+const demoChats = [
+  PreviewChat(
+    name: 'Анна Петрова',
+    preview: 'Встретимся у входа в семь?',
+    time: '14:32',
+    image: 'anna.png',
+    unread: 2,
+    pinned: true,
+    online: true,
+    messages: [
+      PreviewMessage(
+        'Нашла классный маршрут на выходные. Посмотри!',
+        '14:21',
+        maxBubbleWidth: 232,
+      ),
+      PreviewMessage('mountains.png', '14:21', type: MessageType.photo),
+      PreviewMessage(
+        'Какие виды! Давай возьмём камеру и останемся до заката.',
+        '14:25',
+        outgoing: true,
+        read: true,
+      ),
+      PreviewMessage('0:18', '14:30', type: MessageType.voice),
+      PreviewMessage('Встретимся у входа в семь?', '14:32'),
+    ],
+  ),
+  PreviewChat(
+    name: 'Команда студии',
+    preview: 'Миша: Макеты уже в папке',
+    time: '13:15',
+    initials: 'Ко',
+    unread: 5,
+    pinned: true,
+    type: ChatType.community,
+  ),
+  PreviewChat(
+    name: 'Дмитрий',
+    preview: 'Голосовое сообщение',
+    time: '12:45',
+    image: 'dmitry.png',
+    messages: [PreviewMessage('0:18', '12:45', type: MessageType.voice)],
+  ),
+  PreviewChat(
+    name: 'Планы на выходные',
+    preview: 'Ира: Как вам этот маршрут?',
+    time: '11:20',
+    image: 'mountainavatar.png',
+    unread: 3,
+    type: ChatType.community,
+  ),
+  PreviewChat(
+    name: 'Елена',
+    preview: 'Отправила фотографии',
+    time: '10:08',
+    image: 'elena.png',
+  ),
+  PreviewChat(
+    name: 'Редакция',
+    preview: 'Лёша: Беру текст в работу',
+    time: '09:42',
+    initials: 'п.',
+    avatarColor: Color(0xffcbbab0),
+    initialsColor: Color(0xff342b24),
+    type: ChatType.community,
+  ),
+  PreviewChat(
+    name: 'Алексей',
+    preview: 'Спасибо за подборку!',
+    time: 'Вчера',
+    image: 'alex.png',
+  ),
+];
