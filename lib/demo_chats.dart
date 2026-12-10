@@ -2,7 +2,12 @@ import 'package:flutter/painting.dart';
 
 enum ChatType { personal, community }
 
-enum MessageType { text, photo, voice }
+enum MessageType { text, photo, voice, videoNote }
+
+class PreviewContactPreferences {
+  bool added = false;
+  bool muted = false;
+}
 
 class PreviewChat {
   const PreviewChat({
@@ -17,7 +22,12 @@ class PreviewChat {
     this.unread = 0,
     this.pinned = false,
     this.online = false,
+    this.username,
+    this.phone,
+    this.bio,
     this.messages = const [],
+    this.serverId,
+    this.canSend = true,
   });
 
   final String name;
@@ -31,7 +41,12 @@ class PreviewChat {
   final int unread;
   final bool pinned;
   final bool online;
+  final String? username;
+  final String? phone;
+  final String? bio;
   final List<PreviewMessage> messages;
+  final String? serverId;
+  final bool canSend;
 }
 
 class PreviewMessage {
@@ -43,6 +58,11 @@ class PreviewMessage {
     this.read = false,
     this.bubbleWidth,
     this.forwardedFrom,
+    this.fullImage,
+    this.mediaPath,
+    this.waveform = const [],
+    this.serverId,
+    this.serverSeq,
   });
 
   final String content;
@@ -52,11 +72,17 @@ class PreviewMessage {
   final bool read;
   final double? bubbleWidth;
   final String? forwardedFrom;
+  final String? fullImage;
+  final String? mediaPath;
+  final List<double> waveform;
+  final String? serverId;
+  final int? serverSeq;
 
   String get preview => switch (type) {
     MessageType.text => content,
     MessageType.photo => 'Фотография',
     MessageType.voice => 'Голосовое сообщение',
+    MessageType.videoNote => 'Видеосообщение',
   };
 }
 
@@ -69,13 +95,21 @@ const demoChats = [
     unread: 2,
     pinned: true,
     online: true,
+    username: 'anna_petrova',
+    phone: '+7 (999) 123-45-67',
+    bio: 'Горы, плёночная камера и прогулки.',
     messages: [
       PreviewMessage(
         'Нашла классный маршрут на выходные. Посмотри!',
         '14:21',
         bubbleWidth: 232,
       ),
-      PreviewMessage('mountains.png', '14:21', type: MessageType.photo),
+      PreviewMessage(
+        'mountains.png',
+        '14:21',
+        type: MessageType.photo,
+        fullImage: 'profile-photo-1.png',
+      ),
       PreviewMessage(
         'Какие виды! Давай возьмём камеру и останемся до заката.',
         '14:25',

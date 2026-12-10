@@ -1,6 +1,8 @@
 import 'package:material_ui/material_ui.dart';
 
 import 'demo_chats.dart';
+import 'chat_api.dart';
+import 'vibic_api.dart';
 import 'theme.dart';
 
 class NewChatScreen extends StatefulWidget {
@@ -346,6 +348,119 @@ class _PersonRow extends StatelessWidget {
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+class ServerNewChatScreen extends StatefulWidget {
+  const ServerNewChatScreen({required this.api, super.key});
+
+  final ChatApi api;
+
+  @override
+  State<ServerNewChatScreen> createState() => _ServerNewChatScreenState();
+}
+
+class _ServerNewChatScreenState extends State<ServerNewChatScreen> {
+  final _query = TextEditingController();
+  List<VibicJson>? _results;
+  bool _busy = false;
+  String? _error;
+
+  Future<void> _search() async {
+    if (_busy || _query.text.trim().isEmpty) return;
+    FocusScope.of(context).unfocus();
+    await _run(() async {
+      final users = await widget.api.search(_query.text.trim());
+      if (mounted) setState(() => _results = users);
+    });
+  }
+
+  Future<void> _open(VibicJson user) => _run(() async {
+    final chat = await widget.api.openPrivate(user['id'] as String);
+    if (mounted) Navigator.pop(context, chat);
+  });
+
+  Future<void> _run(Future<void> Function() action) async {
+    if (_busy) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await action();
+    } on VibicProblem catch (error) {
+      if (mounted) setState(() => _error = error.message);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  void dispose() {
+    _query.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ScreenFrame(
+      child: Column(
+        children: [
+          Row(
+            children: [
+              const BackButton(),
+              Text('Новый чат', style: Theme.of(context).textTheme.titleLarge),
+            ],
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+            child: TextField(
+              controller: _query,
+              readOnly: _busy,
+              textInputAction: TextInputAction.search,
+              onSubmitted: (_) => _search(),
+              onChanged: (_) => setState(() {
+                _results = null;
+                _error = null;
+              }),
+              decoration: InputDecoration(
+                labelText: 'Номер телефона или ник',
+                suffixIcon: IconButton(
+                  onPressed: _busy ? null : _search,
+                  tooltip: 'Найти',
+                  icon: const Icon(Icons.search),
+                ),
+              ),
+            ),
+          ),
+          if (_busy) const LinearProgressIndicator(),
+          if (_error case final error?)
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: Text(error, textAlign: TextAlign.center),
+            ),
+          if (_results?.isEmpty == true)
+            const Padding(
+              padding: EdgeInsets.all(16),
+              child: Text('Пользователи не найдены'),
+            ),
+          Expanded(
+            child: ListView(
+              children: [
+                for (final user in _results ?? const <VibicJson>[])
+                  ListTile(
+                    title: Text(displayName(user)),
+                    subtitle: user['username'] == null
+                        ? null
+                        : Text('@${user['username']}'),
+                    onTap: _busy ? null : () => _open(user),
+                  ),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }

@@ -1,0 +1,223 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:math' as math;
+
+import 'package:just_audio/just_audio.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:video_player/video_player.dart';
+
+import 'demo_chats.dart';
+import 'theme.dart';
+
+class ChatPlayback extends ChangeNotifier {
+  ChatPlayback({required this.onError});
+
+  final VoidCallback onError;
+  AudioPlayer? _audio;
+  StreamSubscription<PlayerState>? _audioState;
+  StreamSubscription<Duration>? _position;
+  VideoPlayerController? video;
+  PreviewMessage? active;
+  bool _loading = false;
+  bool _disposed = false;
+
+  bool get playing {
+    if (video case final player?) return player.value.isPlaying;
+    final player = _audio;
+    return player != null &&
+        player.playing &&
+        player.processingState != ProcessingState.completed;
+  }
+
+  double get progress {
+    final position = video?.value.position ?? _audio?.position;
+    final duration = video?.value.duration ?? _audio?.duration;
+    if (position == null || duration == null || duration.inMilliseconds == 0) {
+      return 0;
+    }
+    return (position.inMilliseconds / duration.inMilliseconds).clamp(0.0, 1.0);
+  }
+
+  void _notify() {
+    if (!_disposed) notifyListeners();
+  }
+
+  Future<void> toggle(PreviewMessage message) async {
+    final path = message.mediaPath;
+    if (path == null || _loading || _disposed) return;
+    _loading = true;
+    try {
+      if (!identical(active, message)) {
+        await pause();
+        await _clearVideo();
+        if (_disposed) return;
+        active = message;
+        if (message.type == MessageType.videoNote) {
+          final controller = VideoPlayerController.file(File(path));
+          video = controller;
+          await controller.initialize();
+          if (_disposed) return;
+          controller.addListener(_notify);
+        } else {
+          final player = _audio ??= AudioPlayer();
+          _audioState ??= player.playerStateStream.listen((_) => _notify());
+          _position ??= player.positionStream.listen((_) => _notify());
+          await player.setFilePath(path);
+        }
+        if (_disposed) return;
+      } else if (playing) {
+        await pause();
+        return;
+      }
+      if (video case final controller?) {
+        if (controller.value.isCompleted)
+          await controller.seekTo(Duration.zero);
+        await controller.play();
+      } else {
+        final player = _audio!;
+        if (player.processingState == ProcessingState.completed) {
+          await player.seek(Duration.zero);
+        }
+        unawaited(
+          player.play().catchError((Object _) {
+            if (!_disposed) onError();
+          }),
+        );
+      }
+    } catch (_) {
+      active = null;
+      await _clearVideo();
+      if (!_disposed) onError();
+    } finally {
+      _loading = false;
+      _notify();
+    }
+  }
+
+  Future<void> pause() async {
+    try {
+      await video?.pause();
+      await _audio?.pause();
+    } catch (_) {
+      if (!_disposed) onError();
+    }
+  }
+
+  Future<void> _clearVideo() async {
+    final controller = video;
+    video = null;
+    controller?.removeListener(_notify);
+    await controller?.dispose();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    unawaited(_audioState?.cancel());
+    unawaited(_position?.cancel());
+    unawaited(_audio?.dispose());
+    unawaited(_clearVideo());
+    super.dispose();
+  }
+}
+
+class VideoNoteBubble extends StatelessWidget {
+  const VideoNoteBubble({
+    required this.message,
+    required this.playback,
+    super.key,
+  });
+
+  final PreviewMessage message;
+  final ChatPlayback playback;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = VibicPalette.of(context);
+    return ListenableBuilder(
+      listenable: playback,
+      builder: (context, _) {
+        final current = identical(playback.active, message);
+        final video = current ? playback.video : null;
+        final playing = current && playback.playing;
+        final size = video?.value.size;
+        return AspectRatio(
+          aspectRatio: 1,
+          child: Stack(
+            alignment: Alignment.center,
+            fit: StackFit.expand,
+            children: [
+              ClipOval(
+                child: ColoredBox(
+                  color: colors[VibicColor.surface],
+                  child: size == null || size.isEmpty
+                      ? const Icon(Icons.videocam_outlined, size: 38)
+                      : FittedBox(
+                          fit: BoxFit.cover,
+                          child: SizedBox(
+                            width: size.width,
+                            height: size.height,
+                            child: VideoPlayer(video!),
+                          ),
+                        ),
+                ),
+              ),
+              if (current && playback.progress > 0)
+                IgnorePointer(
+                  child: CircularProgressIndicator(
+                    value: playback.progress,
+                    strokeWidth: 3,
+                    color: colors[VibicColor.accent],
+                    backgroundColor: Colors.transparent,
+                  ),
+                ),
+              Center(
+                child: Material(
+                  color: const Color(0x99141315),
+                  shape: const CircleBorder(),
+                  child: IconButton(
+                    tooltip: playing
+                        ? 'Пауза видеосообщения'
+                        : 'Воспроизвести видеосообщение',
+                    onPressed: () => playback.toggle(message),
+                    icon: Icon(
+                      playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
+                    ),
+                  ),
+                ),
+              ),
+              Align(
+                alignment: Alignment.bottomCenter,
+                child: Padding(
+                  padding: const EdgeInsets.only(bottom: 11),
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: const Color(0xcb141315),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 4,
+                      ),
+                      child: Text(
+                        '${message.content} · ${message.time}',
+                        style: TextStyle(
+                          fontSize: math.min(
+                            12,
+                            MediaQuery.sizeOf(context).width / 24,
+                          ),
+                          color: colors[VibicColor.text],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}

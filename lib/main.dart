@@ -2,19 +2,29 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'keyboard_target.dart';
 import 'login.dart';
+import 'session_home.dart';
 import 'theme.dart';
+import 'vibic_api.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  Stream<int>? keyboardTargets;
   if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
     await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    keyboardTargets = const EventChannel('vibic/keyboard_target')
+        .receiveBroadcastStream()
+        .cast<int>();
   }
-  runApp(const VibicApp());
+  runApp(VibicApp(keyboardTargets: keyboardTargets, api: VibicApi()));
 }
 
 class VibicApp extends StatelessWidget {
-  const VibicApp({super.key});
+  const VibicApp({this.keyboardTargets, this.api, super.key});
+
+  final Stream<int>? keyboardTargets;
+  final VibicApi? api;
 
   @override
   Widget build(BuildContext context) {
@@ -31,7 +41,7 @@ class VibicApp extends StatelessWidget {
             ? SystemUiOverlayStyle.light
             : SystemUiOverlayStyle.dark;
 
-        return AnnotatedRegion<SystemUiOverlayStyle>(
+        final app = AnnotatedRegion<SystemUiOverlayStyle>(
           value: overlay.copyWith(
             statusBarColor: Colors.transparent,
             systemNavigationBarColor: Colors.transparent,
@@ -43,8 +53,14 @@ class VibicApp extends StatelessWidget {
             child: child!,
           ),
         );
+        if (keyboardTargets == null) return app;
+        return StreamBuilder<int>(
+          stream: keyboardTargets,
+          builder: (context, snapshot) =>
+              KeyboardTarget(pixels: snapshot.data, child: app),
+        );
       },
-      home: const LoginScreen(),
+      home: api == null ? const LoginScreen() : SessionHome(api: api!),
     );
   }
 }

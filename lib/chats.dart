@@ -1,9 +1,12 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:uuid/uuid.dart';
 
+import 'chat_api.dart';
 import 'conversation.dart';
 import 'demo_chats.dart';
 import 'new_chat.dart';
 import 'theme.dart';
+import 'vibic_api.dart';
 
 enum ChatFilter {
   all('Все'),
@@ -15,7 +18,9 @@ enum ChatFilter {
 }
 
 class ChatsScreen extends StatefulWidget {
-  const ChatsScreen({super.key});
+  const ChatsScreen({this.api, super.key});
+
+  final VibicApi? api;
 
   @override
   State<ChatsScreen> createState() => _ChatsScreenState();
@@ -24,9 +29,76 @@ class ChatsScreen extends StatefulWidget {
 class _ChatsScreenState extends State<ChatsScreen> {
   ChatFilter _filter = ChatFilter.all;
   String _query = '';
-  final _chats = [...demoChats];
+  late final _server = widget.api == null ? null : ChatApi(widget.api!);
+  late List<PreviewChat> _chats = _server == null ? [...demoChats] : [];
+  bool _loadingChats = false;
+  String? _loadError;
+  bool _signingOut = false;
   final _pins = <PreviewChat, List<int>>{};
   final _sent = <PreviewChat, List<PreviewMessage>>{};
+  final _contacts = <PreviewChat, PreviewContactPreferences>{};
+
+  @override
+  void initState() {
+    super.initState();
+    if (_server != null) _loadChats();
+  }
+
+  Future<void> _loadChats() async {
+    if (_loadingChats) return;
+    setState(() {
+      _loadingChats = true;
+      _loadError = null;
+    });
+    try {
+      final chats = await _server!.list();
+      if (!mounted) return;
+      setState(() {
+        _chats = chats;
+        _sent.clear();
+      });
+    } on VibicProblem catch (error) {
+      if (mounted) setState(() => _loadError = error.message);
+    } finally {
+      if (mounted) setState(() => _loadingChats = false);
+    }
+  }
+
+  void _showError(VibicProblem problem) {
+    if (mounted) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(problem.message)));
+    }
+  }
+
+  Future<void> _account() async {
+    if (_signingOut) return;
+    final signOut = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Выйти из аккаунта?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Отмена'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Выйти'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || signOut != true) return;
+    _signingOut = true;
+    try {
+      await widget.api!.signOut();
+    } on VibicProblem catch (error) {
+      _showError(error);
+    } finally {
+      _signingOut = false;
+    }
+  }
 
   Iterable<PreviewChat> get _filteredChats {
     return _chats.where((chat) {
@@ -43,15 +115,20 @@ class _ChatsScreenState extends State<ChatsScreen> {
     });
   }
 
-  void _openChat(PreviewChat chat, {bool replace = false}) {
+  Future<void> _openChat(PreviewChat chat, {bool replace = false}) async {
     FocusManager.instance.primaryFocus?.unfocus();
     final route = MaterialPageRoute<void>(
       builder: (context) => ConversationScreen(
         chat: chat,
-        sent: _sent[chat] ?? const [],
-        pinnedIndices: _pins.putIfAbsent(chat, () => []),
+        api: _server,
+        sent: _server == null ? _sent[chat] ?? const [] : const [],
+        pinnedIndices: _server == null ? _pins.putIfAbsent(chat, () => []) : [],
+        contactPreferences: _server == null
+            ? _contacts.putIfAbsent(chat, PreviewContactPreferences.new)
+            : null,
         onForward: (message) => _forward(chat, message),
         onSend: (message) {
+          if (!mounted || _server != null) return;
           setState(() {
             if (!_chats.contains(chat)) _chats.add(chat);
             _sent.putIfAbsent(chat, () => []).add(message);
@@ -60,24 +137,36 @@ class _ChatsScreenState extends State<ChatsScreen> {
       ),
     );
     if (replace) {
-      Navigator.of(context).pushReplacement(route);
+      await Navigator.of(context).pushReplacement(route);
     } else {
-      Navigator.of(context).push(route);
+      await Navigator.of(context).push(route);
     }
+    if (mounted && _server != null) await _loadChats();
   }
 
   Future<void> _forward(PreviewChat source, PreviewMessage message) async {
     final destination = await Navigator.of(context).push<PreviewChat>(
       MaterialPageRoute(
-        builder: (_) => _RecipientPicker(chats: _chats, sent: _sent),
+        builder: (_) => _RecipientPicker(
+          chats: _chats.where((chat) => chat.canSend).toList(),
+          sent: _sent,
+        ),
       ),
     );
     if (!mounted || destination == null) return;
+    final server = _server;
+    if (server != null) {
+      await _forwardOnServer(server, destination, message);
+      return;
+    }
     final now = TimeOfDay.now();
     final forwarded = PreviewMessage(
       message.content,
       '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}',
       type: message.type,
+      fullImage: message.fullImage,
+      mediaPath: message.mediaPath,
+      waveform: message.waveform,
       outgoing: true,
       forwardedFrom:
           message.forwardedFrom ?? (message.outgoing ? 'Вы' : source.name),
@@ -86,10 +175,41 @@ class _ChatsScreenState extends State<ChatsScreen> {
     _openChat(destination, replace: true);
   }
 
+  Future<void> _forwardOnServer(
+    ChatApi server,
+    PreviewChat destination,
+    PreviewMessage message,
+  ) async {
+    final requestId = const Uuid().v4();
+    Future<void> forward() async {
+      try {
+        await server.send(destination.serverId!, requestId, {
+          'forward_from_message_id': message.serverId!,
+        });
+        if (mounted) _openChat(destination);
+      } on VibicProblem catch (error) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(error.message),
+            action: SnackBarAction(label: 'Повторить', onPressed: forward),
+          ),
+        );
+      }
+    }
+
+    await forward();
+  }
+
   Future<void> _pickChat() async {
     FocusManager.instance.primaryFocus?.unfocus();
+    final server = _server;
     final chat = await Navigator.of(context).push<PreviewChat>(
-      MaterialPageRoute(builder: (_) => const NewChatScreen()),
+      MaterialPageRoute(
+        builder: (_) => server == null
+            ? const NewChatScreen()
+            : ServerNewChatScreen(api: server),
+      ),
     );
     if (mounted && chat != null) _openChat(chat);
   }
@@ -111,7 +231,9 @@ class _ChatsScreenState extends State<ChatsScreen> {
                       setState(() => _query = value.trim().toLowerCase()),
                   textInputAction: TextInputAction.search,
                   decoration: InputDecoration(
-                    hintText: 'Поиск чатов и людей',
+                    hintText: _server == null
+                        ? 'Поиск чатов и людей'
+                        : 'Поиск чатов',
                     hintStyle: TextStyle(
                       color: colors[VibicColor.secondaryText],
                     ),
@@ -171,7 +293,9 @@ class _ChatsScreenState extends State<ChatsScreen> {
                 ),
               ),
               Expanded(
-                child: chats.isEmpty
+                child: _server != null
+                    ? _serverList(chats)
+                    : chats.isEmpty
                     ? Padding(
                         padding: const EdgeInsets.all(16),
                         child: Align(
@@ -204,11 +328,15 @@ class _ChatsScreenState extends State<ChatsScreen> {
             ],
           ),
           if (MediaQuery.viewInsetsOf(context).bottom == 0) ...[
-            const Positioned(
+            Positioned(
               bottom: 4,
               left: 0,
               right: 0,
-              child: Center(child: _ChatNavigation()),
+              child: Center(
+                child: _ChatNavigation(
+                  onAccount: _server == null ? null : _account,
+                ),
+              ),
             ),
             Positioned(
               bottom: 81,
@@ -226,6 +354,43 @@ class _ChatsScreenState extends State<ChatsScreen> {
               ),
             ),
           ],
+        ],
+      ),
+    );
+  }
+
+  Widget _serverList(List<PreviewChat> chats) {
+    if (_loadingChats && _chats.isEmpty) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    final error = _loadError;
+    return RefreshIndicator(
+      onRefresh: _loadChats,
+      child: ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+        padding: const EdgeInsets.only(bottom: 145),
+        children: [
+          if (error != null)
+            ListTile(
+              title: Text(error),
+              trailing: TextButton(
+                onPressed: _loadChats,
+                child: const Text('Повторить'),
+              ),
+            ),
+          if (error == null && chats.isEmpty)
+            const Padding(
+              padding: EdgeInsets.all(16),
+              child: Center(child: Text('Чаты не найдены')),
+            ),
+          for (final chat in chats)
+            _ChatRow(
+              chat: chat,
+              preview: chat.preview,
+              time: chat.time,
+              onTap: () => _openChat(chat),
+            ),
         ],
       ),
     );
@@ -344,7 +509,9 @@ class _ChatRow extends StatelessWidget {
 }
 
 class _ChatNavigation extends StatelessWidget {
-  const _ChatNavigation();
+  const _ChatNavigation({this.onAccount});
+
+  final VoidCallback? onAccount;
 
   @override
   Widget build(BuildContext context) {
@@ -381,6 +548,7 @@ class _ChatNavigation extends StatelessWidget {
                 ),
               ),
             ),
+            onTap: onAccount,
           ),
         ],
       ),
@@ -389,11 +557,17 @@ class _ChatNavigation extends StatelessWidget {
 }
 
 class _NavigationItem extends StatelessWidget {
-  const _NavigationItem(this.label, this.icon, {this.selected = false});
+  const _NavigationItem(
+    this.label,
+    this.icon, {
+    this.selected = false,
+    this.onTap,
+  });
 
   final String label;
   final Widget icon;
   final bool selected;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
@@ -401,23 +575,26 @@ class _NavigationItem extends StatelessWidget {
     return Expanded(
       child: Semantics(
         selected: selected,
-        enabled: selected,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            SizedBox(height: 26, child: Center(child: icon)),
-            const SizedBox(height: 3),
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 10,
-                color: selected
-                    ? colors[VibicColor.accent]
-                    : colors[VibicColor.secondaryText],
-                fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+        enabled: selected || onTap != null,
+        child: InkWell(
+          onTap: onTap,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SizedBox(height: 26, child: Center(child: icon)),
+              const SizedBox(height: 3),
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 10,
+                  color: selected
+                      ? colors[VibicColor.accent]
+                      : colors[VibicColor.secondaryText],
+                  fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );

@@ -1,9 +1,18 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
+import 'package:uuid/uuid.dart';
 
+import 'chat_api.dart';
+import 'chat_playback.dart';
+import 'chat_recording.dart';
+import 'contact_profile.dart';
 import 'demo_chats.dart';
+import 'keyboard_target.dart';
+import 'photo_viewer.dart';
 import 'theme.dart';
+import 'vibic_api.dart';
 
 enum _MessageAction { forward, togglePin }
 
@@ -14,15 +23,19 @@ class ConversationScreen extends StatefulWidget {
     required this.onSend,
     required this.onForward,
     required this.pinnedIndices,
+    this.api,
+    this.contactPreferences,
     super.key,
   });
 
   final PreviewChat chat;
+  final ChatApi? api;
   final List<PreviewMessage> sent;
   final ValueChanged<PreviewMessage> onSend;
   final ValueChanged<PreviewMessage> onForward;
   // Preview histories are append-only for the duration of a session.
   final List<int> pinnedIndices;
+  final PreviewContactPreferences? contactPreferences;
 
   @override
   State<ConversationScreen> createState() => _ConversationScreenState();
@@ -32,8 +45,24 @@ class _ConversationScreenState extends State<ConversationScreen> {
   int _shownPin = 0;
   final _draft = TextEditingController();
   final _scroll = ScrollController();
+  final _messageKeys = <Object, GlobalKey>{};
+  bool _loadingHistory = false;
+  bool _hasOlder = false;
+  bool _sending = false;
+  String? _historyError;
+  String? _pendingText;
+  String? _pendingId;
+  late final _contactPreferences =
+      widget.contactPreferences ?? PreviewContactPreferences();
+  late final _recorder = ChatRecorder(onSend: _append, onError: _showError);
+  late final _playback = ChatPlayback(
+    onError: () => _showError('Не удалось воспроизвести сообщение.'),
+  );
+  late final AppLifecycleListener _lifecycle;
   late final List<PreviewMessage> _messages = [
-    if (widget.chat.messages.isEmpty && widget.chat.preview.isNotEmpty)
+    if (widget.api == null &&
+        widget.chat.messages.isEmpty &&
+        widget.chat.preview.isNotEmpty)
       PreviewMessage(widget.chat.preview, widget.chat.time),
     ...widget.chat.messages,
     ...widget.sent,
@@ -42,8 +71,53 @@ class _ConversationScreenState extends State<ConversationScreen> {
   @override
   void initState() {
     super.initState();
+    _lifecycle = AppLifecycleListener(
+      onPause: () {
+        unawaited(_recorder.finish(send: false));
+        unawaited(_playback.pause());
+      },
+    );
     if (widget.pinnedIndices.isNotEmpty)
       _shownPin = widget.pinnedIndices.length - 1;
+    if (widget.api != null) _loadHistory();
+  }
+
+  Future<void> _loadHistory({bool older = false}) async {
+    if (_loadingHistory || _sending) return;
+    final before = older ? _messages.firstOrNull?.serverSeq : null;
+    setState(() {
+      _loadingHistory = true;
+      _historyError = null;
+    });
+    try {
+      final page = await widget.api!.history(
+        widget.chat.serverId!,
+        before: before,
+      );
+      if (!mounted) return;
+      setState(() {
+        _hasOlder = page.hasOlder;
+        if (older) {
+          _messages.insertAll(0, page.messages);
+        } else {
+          _messages
+            ..clear()
+            ..addAll(page.messages);
+          _messageKeys.removeWhere(
+            (key, _) => !_messages.any((message) => message.serverId == key),
+          );
+        }
+      });
+    } on VibicProblem catch (error) {
+      if (!mounted) return;
+      if (_messages.isEmpty) {
+        setState(() => _historyError = error.message);
+      } else {
+        _showError(error.message);
+      }
+    } finally {
+      if (mounted) setState(() => _loadingHistory = false);
+    }
   }
 
   void _scrollToLatest() {
@@ -76,6 +150,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
   }
 
   Future<void> _actions(int index) async {
+    final message = _messages[index];
     final pinned = widget.pinnedIndices.contains(index);
     final action = await showModalBottomSheet<_MessageAction>(
       context: context,
@@ -88,18 +163,19 @@ class _ConversationScreenState extends State<ConversationScreen> {
               title: const Text('Переслать'),
               onTap: () => Navigator.pop(context, _MessageAction.forward),
             ),
-            ListTile(
-              leading: const AssetIcon('pin', 20),
-              title: Text(pinned ? 'Открепить' : 'Закрепить'),
-              onTap: () => Navigator.pop(context, _MessageAction.togglePin),
-            ),
+            if (widget.api == null)
+              ListTile(
+                leading: const AssetIcon('pin', 20),
+                title: Text(pinned ? 'Открепить' : 'Закрепить'),
+                onTap: () => Navigator.pop(context, _MessageAction.togglePin),
+              ),
           ],
         ),
       ),
     );
     if (!mounted || action == null) return;
     if (action == _MessageAction.forward) {
-      widget.onForward(_messages[index]);
+      widget.onForward(message);
     } else {
       _togglePin(index);
     }
@@ -108,117 +184,322 @@ class _ConversationScreenState extends State<ConversationScreen> {
   void _send() {
     final text = _draft.text.trim();
     if (text.isEmpty) return;
+    if (widget.api != null) {
+      unawaited(_sendToServer(text));
+      return;
+    }
     final now = TimeOfDay.now();
     final hours = now.hour.toString().padLeft(2, '0');
     final minutes = now.minute.toString().padLeft(2, '0');
     final message = PreviewMessage(text, '$hours:$minutes', outgoing: true);
+    _append(message);
+    _draft.clear();
+  }
+
+  Future<void> _sendToServer(String text) async {
+    if (_sending || _loadingHistory) return;
+    if (text.runes.length > 4096) {
+      _showError('Сообщение должно содержать не больше 4096 символов.');
+      return;
+    }
+    if (_pendingText != text) {
+      _pendingText = text;
+      _pendingId = const Uuid().v4();
+    }
+    setState(() => _sending = true);
+    try {
+      final message = await widget.api!.send(
+        widget.chat.serverId!,
+        _pendingId!,
+        {'type': 'text', 'content': text},
+      );
+      if (!mounted) return;
+      if (!_messages.any((previous) => previous.serverId == message.serverId)) {
+        _append(message);
+      }
+      _draft.clear();
+      _pendingText = null;
+      _pendingId = null;
+    } on VibicProblem catch (error) {
+      _showError(error.message);
+    } finally {
+      if (mounted) setState(() => _sending = false);
+    }
+  }
+
+  void _append(PreviewMessage message) {
+    if (!mounted) return;
     setState(() => _messages.add(message));
     widget.onSend(message);
-    _draft.clear();
     WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToLatest());
+  }
+
+  void _showError(String text) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+  }
+
+  void _startRecording(MessageType type, {required bool handsFree}) {
+    FocusScope.of(context).unfocus();
+    unawaited(_playback.pause());
+    unawaited(_recorder.start(type, handsFree: handsFree));
+  }
+
+  void _openProfile() {
+    FocusScope.of(context).unfocus();
+    unawaited(_playback.pause());
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => ContactProfileScreen(
+          chat: widget.chat,
+          messages: List.unmodifiable(_messages),
+          contactAdded: _contactPreferences.added,
+          muted: _contactPreferences.muted,
+          onContactChanged: (value) => _contactPreferences.added = value,
+          onMuteChanged: (value) => _contactPreferences.muted = value,
+          onFindMessage: (index) {
+            WidgetsBinding.instance.addPostFrameCallback(
+              (_) => unawaited(_showMessage(index)),
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openPhoto(PreviewMessage message) async {
+    FocusScope.of(context).unfocus();
+    unawaited(_playback.pause());
+    final forward = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (_) => PhotoViewer(
+          asset: 'assets/${message.fullImage ?? message.content}',
+          author:
+              message.forwardedFrom ??
+              (message.outgoing ? 'Вы' : widget.chat.name),
+          time: message.time,
+          canForward: true,
+        ),
+      ),
+    );
+    if (mounted && forward == true) widget.onForward(message);
+  }
+
+  Future<void> _showMessage(int index) async {
+    while (mounted && _scroll.hasClients) {
+      final anchor = _messageKeys[index]?.currentContext;
+      if (anchor != null) {
+        await Scrollable.ensureVisible(
+          anchor,
+          alignment: .35,
+          duration: const Duration(milliseconds: 200),
+        );
+        return;
+      }
+      final position = _scroll.position;
+      final current = position.pixels;
+      final isOlder = _messageKeys.entries.any(
+        (entry) =>
+            entry.key is int &&
+            (entry.key as int) > index &&
+            entry.value.currentContext != null,
+      );
+      if (position.viewportDimension <= 0) return;
+      final step = position.viewportDimension * .8;
+      final next = (current + (isOlder ? step : -step)).clamp(
+        position.minScrollExtent,
+        position.maxScrollExtent,
+      );
+      if ((next - current).abs() < 1) return;
+      position.jumpTo(next);
+      await WidgetsBinding.instance.endOfFrame;
+    }
   }
 
   @override
   void dispose() {
+    _lifecycle.dispose();
+    _recorder.dispose();
+    _playback.dispose();
     _draft.dispose();
     _scroll.dispose();
     super.dispose();
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: _recorder,
+    builder: (context, _) => _buildConversation(context),
+  );
+
+  Widget _buildConversation(BuildContext context) {
     final colors = VibicPalette.of(context);
+    final server = widget.api;
+    final canSend = widget.chat.canSend;
     final keyboardInset = MediaQuery.viewInsetsOf(context).bottom;
+    final keyboardTarget = KeyboardTarget.maybeOf(context);
     final closedBottom =
         math.max(24.0, MediaQuery.viewPaddingOf(context).bottom) + 13;
     final composerHeight = math.max(
       52.0,
       MediaQuery.textScalerOf(context).scale(_Composer.fontSize) * 1.25 + 12,
     );
-    return ScreenFrame(
-      minimum: const EdgeInsets.only(top: 45),
-      insetBottom: false,
-      resizeForKeyboard: false,
-      child: Column(
-        children: [
-          _ConversationHeader(widget.chat),
-          if (widget.pinnedIndices.isNotEmpty)
-            ListTile(
-              dense: true,
-              tileColor: colors[VibicColor.surface],
-              leading: const AssetIcon('pin', 18),
-              title: Text(
-                widget.pinnedIndices.length == 1
-                    ? 'Закреплённое сообщение'
-                    : 'Закреплённые · ${_shownPin + 1} из ${widget.pinnedIndices.length}',
-                style: TextStyle(color: colors[VibicColor.accent]),
-              ),
-              subtitle: Text(
-                _messages[widget.pinnedIndices[_shownPin]].preview,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-              onTap: widget.pinnedIndices.length > 1
-                  ? () => setState(
-                      () => _shownPin =
-                          (_shownPin + 1) % widget.pinnedIndices.length,
-                    )
-                  : null,
-              trailing: IconButton(
-                tooltip: 'Открепить сообщение',
-                icon: const Icon(Icons.close, size: 18),
-                onPressed: () => _togglePin(widget.pinnedIndices[_shownPin]),
+    final composer = RepaintBoundary(
+      child: !canSend
+          ? const SizedBox.shrink()
+          : _Composer(
+              controller: _draft,
+              onSend: _send,
+              onStartRecording: _startRecording,
+              recorder: _recorder,
+              textOnly: server != null,
+              sending: _sending || _loadingHistory,
+            ),
+    );
+    final recording = _recorder.type != null;
+    const clearance = 16.0;
+
+    Widget layout(double inset, Widget composer) {
+      final composerBottom = math.max(clearance, closedBottom - inset);
+      return Padding(
+        padding: EdgeInsets.only(bottom: inset),
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            IgnorePointer(
+              ignoring: recording,
+              child: _history(
+                colors,
+                canSend ? composerBottom + composerHeight : clearance,
               ),
             ),
-          Expanded(
-            child: TweenAnimationBuilder<double>(
-              tween: Tween(end: keyboardInset),
-              duration: MediaQuery.disableAnimationsOf(context)
-                  ? Duration.zero
-                  : const Duration(milliseconds: 55),
-              curve: Curves.easeOutCubic,
-              child: RepaintBoundary(
-                child: _Composer(controller: _draft, onSend: _send),
+            Positioned(
+              left: 12,
+              right: 12,
+              bottom: composerBottom,
+              height: composerHeight,
+              child: IgnorePointer(
+                ignoring: recording,
+                child: Opacity(
+                  opacity: recording && !_recorder.video ? 0 : 1,
+                  child: composer,
+                ),
               ),
-              builder: (context, animatedInset, composer) {
-                const clearance = 16.0;
-                // Follow large system changes promptly. Smooth the last few
-                // pixels without letting the composer fall behind the keyboard.
-                final inset = animatedInset
-                    .clamp(
-                      math.max(0.0, keyboardInset - clearance),
-                      keyboardInset + clearance,
-                    )
-                    .toDouble();
-                final composerBottom = math.max(
-                  clearance,
-                  closedBottom - inset,
-                );
-                return Padding(
-                  padding: EdgeInsets.only(bottom: inset),
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      _history(colors, composerBottom + composerHeight),
-                      Positioned(
-                        left: 12,
-                        right: 12,
-                        bottom: composerBottom,
-                        height: composerHeight,
-                        child: composer!,
-                      ),
-                    ],
-                  ),
-                );
-              },
             ),
-          ),
-        ],
+            if (recording)
+              Positioned.fill(
+                child: ChatRecordingOverlay(
+                  recorder: _recorder,
+                  composerBottom: composerBottom,
+                ),
+              ),
+          ],
+        ),
+      );
+    }
+
+    return PopScope(
+      canPop: !recording,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && recording) unawaited(_recorder.finish(send: false));
+      },
+      child: ScreenFrame(
+        minimum: const EdgeInsets.only(top: 45),
+        insetBottom: false,
+        resizeForKeyboard: false,
+        child: Column(
+          children: [
+            IgnorePointer(
+              ignoring: recording,
+              child: AnimatedOpacity(
+                opacity: recording && _recorder.video ? .16 : 1,
+                duration: MediaQuery.disableAnimationsOf(context)
+                    ? Duration.zero
+                    : const Duration(milliseconds: 160),
+                child: _ConversationHeader(
+                  widget.chat,
+                  onOpenProfile:
+                      server == null && widget.chat.type == ChatType.personal
+                      ? _openProfile
+                      : null,
+                  onRefresh: server == null ? null : _loadHistory,
+                  refreshing: _loadingHistory || _sending,
+                ),
+              ),
+            ),
+            if (widget.pinnedIndices.isNotEmpty)
+              ListTile(
+                dense: true,
+                tileColor: colors[VibicColor.surface],
+                leading: const AssetIcon('pin', 18),
+                title: Text(
+                  widget.pinnedIndices.length == 1
+                      ? 'Закреплённое сообщение'
+                      : 'Закреплённые · ${_shownPin + 1} из ${widget.pinnedIndices.length}',
+                  style: TextStyle(color: colors[VibicColor.accent]),
+                ),
+                subtitle: Text(
+                  _messages[widget.pinnedIndices[_shownPin]].preview,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                onTap: widget.pinnedIndices.length > 1
+                    ? () => setState(
+                        () => _shownPin =
+                            (_shownPin + 1) % widget.pinnedIndices.length,
+                      )
+                    : null,
+                trailing: IconButton(
+                  tooltip: 'Открепить сообщение',
+                  icon: const Icon(Icons.close, size: 18),
+                  onPressed: () => _togglePin(widget.pinnedIndices[_shownPin]),
+                ),
+              ),
+            Expanded(
+              child: TweenAnimationBuilder<double>(
+                tween: Tween(end: keyboardTarget ?? keyboardInset),
+                duration:
+                    keyboardTarget != null ||
+                        MediaQuery.disableAnimationsOf(context)
+                    ? Duration.zero
+                    : const Duration(milliseconds: 55),
+                curve: Curves.easeOutCubic,
+                child: composer,
+                builder: (context, animatedInset, composer) {
+                  final inset =
+                      keyboardTarget ??
+                      animatedInset
+                          .clamp(
+                            math.max(0.0, keyboardInset - clearance),
+                            keyboardInset + clearance,
+                          )
+                          .toDouble();
+                  return layout(inset, composer!);
+                },
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
 
   Widget _history(VibicPalette colors, double composerInset) {
+    final error = _historyError;
+    if (_messages.isEmpty && _loadingHistory) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    if (_messages.isEmpty && error != null) {
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(error, textAlign: TextAlign.center),
+            TextButton(onPressed: _loadHistory, child: const Text('Повторить')),
+          ],
+        ),
+      );
+    }
     return ListView(
       controller: _scroll,
       reverse: true,
@@ -228,19 +509,38 @@ class _ConversationScreenState extends State<ConversationScreen> {
       children: [
         for (var index = _messages.length - 1; index >= 0; index--)
           Padding(
+            key: _messageKeys.putIfAbsent(
+              _messages[index].serverId ?? index,
+              GlobalKey.new,
+            ),
             padding: EdgeInsets.only(bottom: _messageSpacing(index)),
             child: _MessageBubble(
               _messages[index],
               onActions: () => _actions(index),
+              playback: _playback,
+              onOpenPhoto: () => _openPhoto(_messages[index]),
             ),
           ),
-        const SizedBox(height: 48),
-        Center(
-          child: Text(
-            'Сегодня, 19 ноября',
-            style: TextStyle(fontSize: 12, color: colors[VibicColor.mutedText]),
+        if (_hasOlder)
+          Center(
+            child: TextButton(
+              onPressed: _loadingHistory || _sending
+                  ? null
+                  : () => _loadHistory(older: true),
+              child: const Text('Загрузить предыдущие сообщения'),
+            ),
           ),
-        ),
+        if (widget.api == null) const SizedBox(height: 48),
+        if (widget.api == null)
+          Center(
+            child: Text(
+              'Сегодня, 19 ноября',
+              style: TextStyle(
+                fontSize: 12,
+                color: colors[VibicColor.mutedText],
+              ),
+            ),
+          ),
       ],
     );
   }
@@ -287,47 +587,75 @@ class _HistoryScrollPhysics extends ScrollPhysics {
 }
 
 class _ConversationHeader extends StatelessWidget {
-  const _ConversationHeader(this.chat);
+  const _ConversationHeader(
+    this.chat, {
+    required this.onOpenProfile,
+    required this.onRefresh,
+    required this.refreshing,
+  });
 
   final PreviewChat chat;
+  final VoidCallback? onOpenProfile;
+  final VoidCallback? onRefresh;
+  final bool refreshing;
 
   @override
   Widget build(BuildContext context) {
     final colors = VibicPalette.of(context);
-    return Padding(
-      padding: const EdgeInsets.only(right: 14),
+    return Container(
+      padding: const EdgeInsets.fromLTRB(8, 0, 14, 12),
+      decoration: BoxDecoration(
+        border: Border(
+          bottom: BorderSide(color: colors[VibicColor.chatDivider]),
+        ),
+      ),
       child: Row(
         children: [
-          IconButton(
-            tooltip: 'Назад',
-            onPressed: () => Navigator.of(context).pop(),
-            icon: const AssetIcon('chevronleft', 26),
+          SizedBox.square(
+            dimension: 40,
+            child: IconButton(
+              padding: EdgeInsets.zero,
+              tooltip: 'Назад',
+              onPressed: () => Navigator.of(context).pop(),
+              icon: const AssetIcon('conversation-back', 40),
+            ),
           ),
-          ChatAvatar(chat, size: 43),
-          const SizedBox(width: 12),
+          const SizedBox(width: 2),
           Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  chat.name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 17,
-                    fontWeight: FontWeight.w600,
-                    color: colors[VibicColor.text],
-                  ),
-                ),
-                if (chat.online)
-                  Text(
-                    'в сети',
-                    style: TextStyle(
-                      color: colors[VibicColor.online],
-                      fontSize: 12,
+            child: InkWell(
+              onTap: onOpenProfile,
+              borderRadius: BorderRadius.circular(20),
+              child: Row(
+                children: [
+                  ChatAvatar(chat, size: 43),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          chat.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 17,
+                            fontWeight: FontWeight.w600,
+                            color: colors[VibicColor.text],
+                          ),
+                        ),
+                        if (chat.online)
+                          Text(
+                            'в сети',
+                            style: TextStyle(
+                              color: colors[VibicColor.online],
+                              fontSize: 12,
+                            ),
+                          ),
+                      ],
                     ),
                   ),
-              ],
+                ],
+              ),
             ),
           ),
           DecoratedBox(
@@ -335,11 +663,17 @@ class _ConversationHeader extends StatelessWidget {
               color: colors[VibicColor.chatMenu],
               shape: BoxShape.circle,
             ),
-            child: const _PreviewIcon(
-              label: 'Меню чата',
-              icon: Icon(Icons.more_vert, size: 21),
-              size: 40,
-            ),
+            child: onRefresh == null
+                ? const _PreviewIcon(
+                    label: 'Меню чата',
+                    icon: Icon(Icons.more_vert, size: 21),
+                    size: 40,
+                  )
+                : IconButton(
+                    tooltip: 'Обновить переписку',
+                    onPressed: refreshing ? null : onRefresh,
+                    icon: const Icon(Icons.refresh, size: 21),
+                  ),
           ),
         ],
       ),
@@ -348,11 +682,22 @@ class _ConversationHeader extends StatelessWidget {
 }
 
 class _Composer extends StatelessWidget {
-  const _Composer({required this.controller, required this.onSend});
+  const _Composer({
+    required this.controller,
+    required this.onSend,
+    required this.onStartRecording,
+    required this.recorder,
+    required this.textOnly,
+    required this.sending,
+  });
   static const fontSize = 16.0;
 
   final TextEditingController controller;
   final VoidCallback onSend;
+  final void Function(MessageType, {required bool handsFree}) onStartRecording;
+  final ChatRecorder recorder;
+  final bool textOnly;
+  final bool sending;
 
   @override
   Widget build(BuildContext context) {
@@ -366,23 +711,25 @@ class _Composer extends StatelessWidget {
         padding: const EdgeInsets.fromLTRB(7, 2, 9, 2),
         child: Row(
           children: [
-            DecoratedBox(
-              decoration: BoxDecoration(
-                color: colors[VibicColor.attachmentButton],
-                shape: BoxShape.circle,
+            if (!textOnly)
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  color: colors[VibicColor.attachmentButton],
+                  shape: BoxShape.circle,
+                ),
+                child: const _PreviewIcon(
+                  label: 'Вложение',
+                  size: 36,
+                  icon: AssetIcon('attach', 20),
+                ),
               ),
-              child: const _PreviewIcon(
-                label: 'Вложение',
-                size: 36,
-                icon: AssetIcon('attach', 20),
-              ),
-            ),
             const SizedBox(width: 10),
             Expanded(
               child: TextField(
                 controller: controller,
+                readOnly: sending,
                 textInputAction: TextInputAction.send,
-                onEditingComplete: onSend,
+                onEditingComplete: sending ? null : onSend,
                 style: const TextStyle(fontSize: fontSize, height: 1.25),
                 decoration: InputDecoration(
                   hintText: 'Сообщение',
@@ -398,21 +745,32 @@ class _Composer extends StatelessWidget {
                 if (value.text.trim().isNotEmpty) {
                   return IconButton(
                     tooltip: 'Отправить',
-                    onPressed: onSend,
+                    onPressed: sending ? null : onSend,
                     icon: Icon(
                       Icons.send_rounded,
                       color: colors[VibicColor.accent],
                     ),
                   );
                 }
-                return const Row(
+                if (textOnly) return const SizedBox.shrink();
+                return Row(
                   children: [
-                    _PreviewIcon(label: 'Эмодзи', icon: AssetIcon('smile', 22)),
-                    _PreviewIcon(
-                      label: 'Камера',
-                      icon: AssetIcon('camera', 22),
+                    const _PreviewIcon(
+                      label: 'Эмодзи',
+                      icon: AssetIcon('smile', 22),
                     ),
-                    _PreviewIcon(label: 'Микрофон', icon: AssetIcon('mic', 22)),
+                    _recordButton(
+                      context,
+                      MessageType.videoNote,
+                      'Записать видеосообщение',
+                      'camera',
+                    ),
+                    _recordButton(
+                      context,
+                      MessageType.voice,
+                      'Записать голосовое сообщение',
+                      'mic',
+                    ),
                   ],
                 );
               },
@@ -422,6 +780,31 @@ class _Composer extends StatelessWidget {
       ),
     );
   }
+
+  Widget _recordButton(
+    BuildContext context,
+    MessageType type,
+    String label,
+    String icon,
+  ) => RecordingGestureButton(
+    label: label,
+    icon: icon,
+    onHold: () => onStartRecording(type, handsFree: false),
+    onDrag: recorder.drag,
+    onRelease: recorder.release,
+    onCancel: recorder.cancelHold,
+    onHandsFree: () => onStartRecording(type, handsFree: true),
+    onHint: () {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text('Удерживай кнопку для записи'),
+            duration: Duration(seconds: 2),
+          ),
+        );
+    },
+  );
 }
 
 class _PreviewIcon extends StatelessWidget {
@@ -447,8 +830,15 @@ class _PreviewIcon extends StatelessWidget {
 }
 
 class _MessageBubble extends StatelessWidget {
-  const _MessageBubble(this.message, {required this.onActions});
+  const _MessageBubble(
+    this.message, {
+    required this.onActions,
+    required this.playback,
+    required this.onOpenPhoto,
+  });
   final VoidCallback onActions;
+  final ChatPlayback playback;
+  final VoidCallback onOpenPhoto;
 
   final PreviewMessage message;
 
@@ -461,11 +851,15 @@ class _MessageBubble extends StatelessWidget {
         final bubble = switch (message.type) {
           MessageType.photo => SizedBox(
             width: math.min(250, constraints.maxWidth),
-            child: _PhotoMessage(message),
+            child: _PhotoMessage(message, onTap: onOpenPhoto),
           ),
           MessageType.voice => SizedBox(
             width: math.min(229, constraints.maxWidth),
-            child: _VoiceMessage(message),
+            child: _VoiceMessage(message, playback),
+          ),
+          MessageType.videoNote => SizedBox(
+            width: math.min(226, constraints.maxWidth),
+            child: VideoNoteBubble(message: message, playback: playback),
           ),
           MessageType.text => Container(
             width: message.bubbleWidth,
@@ -571,9 +965,10 @@ class _Timestamp extends StatelessWidget {
 }
 
 class _PhotoMessage extends StatelessWidget {
-  const _PhotoMessage(this.message);
+  const _PhotoMessage(this.message, {required this.onTap});
 
   final PreviewMessage message;
+  final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
@@ -587,11 +982,7 @@ class _PhotoMessage extends StatelessWidget {
           fit: StackFit.expand,
           children: [
             GestureDetector(
-              onTap: () => showDialog<void>(
-                context: context,
-                builder: (context) =>
-                    Dialog(child: InteractiveViewer(child: Image.asset(image))),
-              ),
+              onTap: onTap,
               child: Image.asset(
                 image,
                 fit: BoxFit.cover,
@@ -623,9 +1014,10 @@ class _PhotoMessage extends StatelessWidget {
 }
 
 class _VoiceMessage extends StatelessWidget {
-  const _VoiceMessage(this.message);
+  const _VoiceMessage(this.message, this.playback);
 
   final PreviewMessage message;
+  final ChatPlayback playback;
   static const _bars = [
     9.0,
     17.0,
@@ -652,8 +1044,22 @@ class _VoiceMessage extends StatelessWidget {
   ];
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: playback,
+    builder: (context, _) => _buildBubble(context),
+  );
+
+  Widget _buildBubble(BuildContext context) {
     final colors = VibicPalette.of(context);
+    final hasAudio = message.mediaPath != null;
+    final active = identical(message, playback.active);
+    final playing = active && playback.playing;
+    final bars = message.waveform.isEmpty
+        ? _bars
+        : message.waveform.map((sample) => sample * 28).toList();
+    final played = hasAudio
+        ? (active ? (playback.progress * bars.length).round() : 0)
+        : 8;
     return DecoratedBox(
       decoration: BoxDecoration(
         color: colors[VibicColor.surface],
@@ -668,11 +1074,25 @@ class _VoiceMessage extends StatelessWidget {
                 color: colors[VibicColor.outgoingBubble],
                 shape: BoxShape.circle,
               ),
-              child: const _PreviewIcon(
-                label: 'Воспроизвести голосовое сообщение',
-                size: 35,
-                icon: AssetIcon('play', 15),
-              ),
+              child: hasAudio
+                  ? SizedBox.square(
+                      dimension: 35,
+                      child: IconButton(
+                        tooltip: playing
+                            ? 'Пауза голосового сообщения'
+                            : 'Воспроизвести голосовое сообщение',
+                        onPressed: () => playback.toggle(message),
+                        padding: EdgeInsets.zero,
+                        icon: playing
+                            ? const Icon(Icons.pause_rounded, size: 18)
+                            : const AssetIcon('play', 15),
+                      ),
+                    )
+                  : const _PreviewIcon(
+                      label: 'Голосовое сообщение из примера',
+                      size: 35,
+                      icon: AssetIcon('play', 15),
+                    ),
             ),
             const SizedBox(width: 12),
             Expanded(
@@ -686,13 +1106,13 @@ class _VoiceMessage extends StatelessWidget {
                       alignment: Alignment.centerLeft,
                       child: Row(
                         children: [
-                          for (var index = 0; index < _bars.length; index++)
+                          for (var index = 0; index < bars.length; index++)
                             Container(
                               margin: const EdgeInsets.only(right: 2),
                               width: 3,
-                              height: _bars[index],
+                              height: bars[index],
                               decoration: BoxDecoration(
-                                color: index < 8
+                                color: index < played
                                     ? colors[VibicColor.wavePlayed]
                                     : colors[VibicColor.waveIdle],
                                 borderRadius: BorderRadius.circular(2),

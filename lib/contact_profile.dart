@@ -1,0 +1,603 @@
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:qr_flutter/qr_flutter.dart';
+
+import 'demo_chats.dart';
+import 'theme.dart';
+
+enum _ProfileTab {
+  media('Медиа'),
+  files('Файлы'),
+  links('Ссылки'),
+  vibes('Вайбы');
+
+  const _ProfileTab(this.label);
+  final String label;
+}
+
+class ContactProfileScreen extends StatefulWidget {
+  const ContactProfileScreen({
+    required this.chat,
+    required this.messages,
+    required this.contactAdded,
+    required this.muted,
+    required this.onContactChanged,
+    required this.onMuteChanged,
+    required this.onFindMessage,
+    super.key,
+  });
+
+  final PreviewChat chat;
+  final List<PreviewMessage> messages;
+  final bool contactAdded;
+  final bool muted;
+  final ValueChanged<bool> onContactChanged;
+  final ValueChanged<bool> onMuteChanged;
+  final ValueChanged<int> onFindMessage;
+
+  @override
+  State<ContactProfileScreen> createState() => _ContactProfileScreenState();
+}
+
+class _ContactProfileScreenState extends State<ContactProfileScreen> {
+  _ProfileTab _tab = _ProfileTab.media;
+  late bool _contactAdded = widget.contactAdded;
+  late bool _muted = widget.muted;
+
+  static const _annaPhotos = [
+    'profile-photo-1.png',
+    'profile-photo-2.png',
+    'profile-photo-3.png',
+    'profile-photo-4.png',
+    'profile-anna.png',
+    'profile-photo-6.png',
+    'profile-photo-7.png',
+    'profile-photo-8.png',
+  ];
+  static const _annaFiles = [
+    ('Маршрут.pdf', 'PDF · 2,4 МБ', 'profile-file'),
+    ('Список вещей.txt', 'TXT · 12 КБ', 'profile-file'),
+  ];
+  static const _annaLinks = [
+    ('Маршрут до смотровой', 'yandex.ru/maps', 'profile-link'),
+    ('Дом у озера', 'ostrovok.ru', 'profile-link'),
+  ];
+  static const _annaVibes = [
+    ('Планы на выходные', 'Сообщество · 12 участников', 'profile-vibe'),
+    ('Команда студии', 'Сообщество · 8 участников', 'profile-vibe'),
+  ];
+
+  bool get _isAnna => widget.chat.username == 'anna_petrova';
+
+  Future<void> _copy(String value, String feedback) async {
+    await Clipboard.setData(ClipboardData(text: value));
+    if (mounted) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(feedback)));
+    }
+  }
+
+  void _showPhoto(String asset) {
+    showDialog<void>(
+      context: context,
+      builder: (context) =>
+          Dialog(child: InteractiveViewer(child: Image.asset('assets/$asset'))),
+    );
+  }
+
+  void _showQrCode(String username) {
+    final link = 'https://vibic.app/$username';
+    showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('@$username'),
+        content: Center(
+          heightFactor: 1,
+          child: QrImageView(
+            data: link,
+            size: 176,
+            backgroundColor: Colors.white,
+            semanticsLabel: 'QR-код профиля',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () {
+              Navigator.of(context).pop();
+              _copy(link, 'Ссылка на профиль скопирована');
+            },
+            child: const Text('Скопировать ссылку'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _search() async {
+    final index = await showSearch<int?>(
+      context: context,
+      delegate: _ProfileMessageSearch(widget.messages),
+    );
+    if (!mounted || index == null) return;
+    widget.onFindMessage(index);
+    Navigator.of(context).pop();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final chat = widget.chat;
+    final colors = VibicPalette.of(context);
+    final avatar = _isAnna ? 'profile-anna.png' : chat.image;
+    return ScreenFrame(
+      minimum: const EdgeInsets.only(top: 40, bottom: 16),
+      child: ListView(
+        padding: EdgeInsets.zero,
+        children: [
+          Stack(
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(top: 7, bottom: 14),
+                child: Center(
+                  child: Column(
+                    children: [
+                      InkWell(
+                        customBorder: const CircleBorder(),
+                        onTap: avatar == null ? null : () => _showPhoto(avatar),
+                        child: ChatAvatar(chat, size: 90, image: avatar),
+                      ),
+                      const SizedBox(height: 9),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 20),
+                        child: Text(
+                          chat.name,
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            fontSize: 24,
+                            height: 1.12,
+                            fontWeight: FontWeight.w700,
+                            color: colors[VibicColor.text],
+                          ),
+                        ),
+                      ),
+                      if (chat.online)
+                        Text(
+                          'В сети',
+                          style: TextStyle(
+                            fontSize: 13,
+                            height: 1.25,
+                            color: colors[VibicColor.online],
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+              Positioned(
+                left: 12,
+                child: _ProfileIconButton(
+                  label: 'Назад',
+                  onPressed: () => Navigator.of(context).pop(),
+                  icon: const AssetIcon('profile-back', 20),
+                ),
+              ),
+              Positioned(
+                right: 12,
+                child: Row(
+                  children: [
+                    _ProfileIconButton(
+                      label: 'Поиск в переписке',
+                      onPressed: _search,
+                      icon: const AssetIcon('profile-search', 18),
+                    ),
+                    const SizedBox(width: 8),
+                    Material(
+                      shape: const CircleBorder(),
+                      color: colors[VibicColor.chatMenu],
+                      child: SizedBox.square(
+                        dimension: 40,
+                        child: PopupMenuButton<void>(
+                          tooltip: 'Меню профиля',
+                          padding: EdgeInsets.zero,
+                          offset: const Offset(0, 48),
+                          icon: const Icon(Icons.more_vert, size: 20),
+                          itemBuilder: (_) => [
+                            if (chat.username case final username?)
+                              PopupMenuItem<void>(
+                                onTap: () => _copy(
+                                  'https://vibic.app/$username',
+                                  'Ссылка на профиль скопирована',
+                                ),
+                                child: const Text('Поделиться профилем'),
+                              ),
+                            PopupMenuItem<void>(
+                              onTap: () => _copy(chat.name, 'Имя скопировано'),
+                              child: const Text('Скопировать имя'),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: Column(
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: _ProfileAction(
+                        label: 'Чат',
+                        icon: const AssetIcon('profile-chat', 19),
+                        onPressed: () => Navigator.of(context).pop(),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: _ProfileAction(
+                        label: _muted ? 'Без звука' : 'Звук',
+                        icon: _muted
+                            ? const Icon(
+                                Icons.notifications_off_outlined,
+                                size: 19,
+                              )
+                            : const AssetIcon('profile-bell', 19),
+                        onPressed: () {
+                          setState(() => _muted = !_muted);
+                          widget.onMuteChanged(_muted);
+                        },
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                if (chat.username case final username?)
+                  _ProfileField(
+                    value: '@$username',
+                    label: 'Имя пользователя',
+                    trailing: SizedBox.square(
+                      dimension: 40,
+                      child: IconButton(
+                        tooltip: 'QR-код профиля',
+                        onPressed: () => _showQrCode(username),
+                        icon: const AssetIcon('profile-qr', 21),
+                      ),
+                    ),
+                  ),
+                if (chat.phone case final phone?)
+                  _ProfileField(value: phone, label: 'Телефон'),
+                if (chat.bio case final bio?)
+                  _ProfileField(value: bio, label: 'О себе', emphasis: false),
+                InkWell(
+                  borderRadius: BorderRadius.circular(16),
+                  onTap: () {
+                    setState(() => _contactAdded = !_contactAdded);
+                    widget.onContactChanged(_contactAdded);
+                  },
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(11, 8, 18, 8),
+                    child: Row(
+                      children: [
+                        const AssetIcon('profile-contacts', 20),
+                        const SizedBox(width: 14),
+                        Expanded(
+                          child: Text(
+                            _contactAdded
+                                ? 'В контактах'
+                                : 'Добавить в контакты',
+                            style: TextStyle(
+                              fontSize: 14,
+                              color: colors[VibicColor.accent],
+                            ),
+                          ),
+                        ),
+                        _contactAdded
+                            ? const Icon(Icons.check, size: 14)
+                            : const AssetIcon('profile-next', 14),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: colors[VibicColor.surface],
+                    borderRadius: BorderRadius.circular(22),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.all(4),
+                    child: Row(
+                      children: [
+                        for (final tab in _ProfileTab.values)
+                          Expanded(
+                            child: Semantics(
+                              selected: _tab == tab,
+                              child: InkWell(
+                                borderRadius: BorderRadius.circular(20),
+                                onTap: () => setState(() => _tab = tab),
+                                child: DecoratedBox(
+                                  decoration: BoxDecoration(
+                                    color: _tab == tab
+                                        ? colors[VibicColor.profileTab]
+                                        : null,
+                                    borderRadius: BorderRadius.circular(20),
+                                  ),
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      vertical: 6,
+                                    ),
+                                    child: Text(
+                                      tab.label,
+                                      textAlign: TextAlign.center,
+                                      style: TextStyle(
+                                        fontSize: 14,
+                                        height: 19 / 14,
+                                        color:
+                                            colors[_tab == tab
+                                                ? VibicColor.accent
+                                                : VibicColor.secondaryText],
+                                        fontWeight: _tab == tab
+                                            ? FontWeight.w600
+                                            : FontWeight.w400,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 16),
+          _tabContent(),
+        ],
+      ),
+    );
+  }
+
+  Widget _tabContent() {
+    if (_tab == _ProfileTab.media) {
+      final photos = _isAnna
+          ? _annaPhotos
+          : widget.messages
+                .where((message) => message.type == MessageType.photo)
+                .map((message) => message.content)
+                .toList();
+      if (photos.isNotEmpty) {
+        return GridView.count(
+          crossAxisCount: 4,
+          crossAxisSpacing: 2,
+          mainAxisSpacing: 2,
+          shrinkWrap: true,
+          physics: const NeverScrollableScrollPhysics(),
+          children: [
+            for (final asset in photos)
+              InkWell(
+                onTap: () => _showPhoto(asset),
+                child: Image.asset(
+                  'assets/$asset',
+                  fit: BoxFit.cover,
+                  semanticLabel: 'Фото',
+                ),
+              ),
+          ],
+        );
+      }
+    }
+    final entries = _isAnna
+        ? switch (_tab) {
+            _ProfileTab.media => const <(String, String, String)>[],
+            _ProfileTab.files => _annaFiles,
+            _ProfileTab.links => _annaLinks,
+            _ProfileTab.vibes => _annaVibes,
+          }
+        : const <(String, String, String)>[];
+    if (entries.isEmpty) {
+      return Center(
+        child: Text(
+          'Здесь пока пусто',
+          style: TextStyle(
+            color: VibicPalette.of(context)[VibicColor.secondaryText],
+          ),
+        ),
+      );
+    }
+    return Column(
+      children: [
+        for (final (title, subtitle, icon) in entries)
+          ListTile(
+            contentPadding: const EdgeInsets.only(left: 14, right: 14),
+            title: Text(
+              title,
+              style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+            ),
+            subtitle: Text(
+              subtitle,
+              style: TextStyle(
+                fontSize: 13,
+                color: VibicPalette.of(context)[VibicColor.secondaryText],
+              ),
+            ),
+            leading: Container(
+              width: 46,
+              height: 46,
+              decoration: BoxDecoration(
+                color: VibicPalette.of(context)[VibicColor.profileItemIcon],
+                borderRadius: BorderRadius.circular(12),
+              ),
+              alignment: Alignment.center,
+              child: AssetIcon(icon, 22),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+class _ProfileIconButton extends StatelessWidget {
+  const _ProfileIconButton({
+    required this.label,
+    required this.onPressed,
+    required this.icon,
+  });
+
+  final String label;
+  final VoidCallback onPressed;
+  final Widget icon;
+
+  @override
+  Widget build(BuildContext context) => Material(
+    color: VibicPalette.of(context)[VibicColor.chatMenu],
+    shape: const CircleBorder(),
+    child: SizedBox.square(
+      dimension: 40,
+      child: IconButton(tooltip: label, onPressed: onPressed, icon: icon),
+    ),
+  );
+}
+
+class _ProfileAction extends StatelessWidget {
+  const _ProfileAction({
+    required this.label,
+    required this.icon,
+    required this.onPressed,
+  });
+
+  final String label;
+  final Widget icon;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) => Material(
+    color: VibicPalette.of(context)[VibicColor.surface],
+    borderRadius: BorderRadius.circular(16),
+    child: InkWell(
+      onTap: onPressed,
+      borderRadius: BorderRadius.circular(16),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        child: Column(
+          children: [
+            icon,
+            const SizedBox(height: 3),
+            Text(
+              label,
+              style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w500),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+}
+
+class _ProfileField extends StatelessWidget {
+  const _ProfileField({
+    required this.value,
+    required this.label,
+    this.trailing,
+    this.emphasis = true,
+  });
+
+  final String value;
+  final String label;
+  final Widget? trailing;
+  final bool emphasis;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = VibicPalette.of(context);
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: EdgeInsets.fromLTRB(16, 8, trailing == null ? 16 : 3, 8),
+      constraints: const BoxConstraints(minHeight: 57),
+      decoration: BoxDecoration(
+        color: colors[VibicColor.surface],
+        borderRadius: BorderRadius.circular(16),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  value,
+                  style: TextStyle(
+                    fontSize: emphasis ? 16 : 14,
+                    fontWeight: emphasis ? FontWeight.w600 : FontWeight.w400,
+                    color: colors[VibicColor.text],
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: colors[VibicColor.secondaryText],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          ?trailing,
+        ],
+      ),
+    );
+  }
+}
+
+class _ProfileMessageSearch extends SearchDelegate<int?> {
+  _ProfileMessageSearch(this.messages)
+    : super(searchFieldLabel: 'Поиск в переписке');
+
+  final List<PreviewMessage> messages;
+
+  @override
+  Widget buildLeading(BuildContext context) =>
+      BackButton(onPressed: () => close(context, null));
+
+  @override
+  List<Widget> buildActions(BuildContext context) => [
+    if (query.isNotEmpty)
+      IconButton(
+        tooltip: 'Очистить поиск',
+        onPressed: () => query = '',
+        icon: const Icon(Icons.close),
+      ),
+  ];
+
+  @override
+  Widget buildResults(BuildContext context) => buildSuggestions(context);
+
+  @override
+  Widget buildSuggestions(BuildContext context) {
+    final search = query.trim().toLowerCase();
+    if (search.isEmpty) return const SizedBox.shrink();
+    final matches = [
+      for (var i = messages.length - 1; i >= 0; i--)
+        if (messages[i].preview.toLowerCase().contains(search)) i,
+    ];
+    if (matches.isEmpty)
+      return const Center(child: Text('Сообщения не найдены'));
+    return ListView(
+      children: [
+        for (final index in matches)
+          ListTile(
+            title: Text(messages[index].preview),
+            subtitle: Text(messages[index].time),
+            onTap: () => close(context, index),
+          ),
+      ],
+    );
+  }
+}

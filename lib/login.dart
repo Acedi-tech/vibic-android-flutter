@@ -2,10 +2,12 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'chats.dart';
 import 'theme.dart';
+import 'vibic_api.dart';
 
 const _title = TextStyle(fontSize: 32, fontWeight: FontWeight.bold);
 const _hint = TextStyle(fontSize: 14);
@@ -46,7 +48,11 @@ class _PhoneFormat extends TextInputFormatter {
 }
 
 class LoginScreen extends StatefulWidget {
-  const LoginScreen({super.key});
+  const LoginScreen({this.api, this.onSignedIn, super.key});
+
+  final VibicApi? api;
+  final ValueChanged<VibicJson>? onSignedIn;
+
   @override
   State<LoginScreen> createState() => _LoginScreenState();
 }
@@ -54,18 +60,51 @@ class LoginScreen extends StatefulWidget {
 class _LoginScreenState extends State<LoginScreen> {
   final phone = TextEditingController();
   bool invalid = false;
+  bool sending = false;
+  String? error;
 
   Future<void> submit() async {
-    if (_digits(phone.text).length != 10) {
+    if (sending) return;
+    final digits = _digits(phone.text);
+    if (digits.length != 10) {
       setState(() => invalid = true);
       return;
     }
     FocusScope.of(context).unfocus();
-    final verified = await Navigator.push<bool>(
+    final number = '+7$digits';
+    final displayPhone = '+7 ${phone.text}';
+    final api = widget.api;
+    var challenge = const SmsChallenge(retryAfter: 30, codeLength: 6);
+    if (api != null) {
+      setState(() {
+        sending = true;
+        error = null;
+      });
+      try {
+        challenge = await api.sendCode(number);
+      } on VibicProblem catch (problem) {
+        if (mounted) setState(() => error = problem.message);
+        return;
+      } finally {
+        if (mounted) setState(() => sending = false);
+      }
+    }
+    if (!mounted) return;
+    final verified = await Navigator.push<VibicJson>(
       context,
-      MaterialPageRoute(builder: (_) => _CodeScreen(phone: '+7 ${phone.text}')),
+      MaterialPageRoute(
+        builder: (_) => _CodeScreen(
+          api: api,
+          phone: number,
+          displayPhone: displayPhone,
+          challenge: challenge,
+        ),
+      ),
     );
-    if (mounted && verified == true) {
+    if (!mounted || verified == null) return;
+    if (api != null) {
+      widget.onSignedIn!(verified);
+    } else {
       Navigator.pushReplacement(
         context,
         MaterialPageRoute<void>(builder: (_) => const ChatsScreen()),
@@ -117,13 +156,19 @@ class _LoginScreenState extends State<LoginScreen> {
             const SizedBox(height: 8),
             TextField(
               controller: phone,
+              readOnly: sending,
               keyboardType: TextInputType.phone,
               textInputAction: TextInputAction.done,
               autofillHints: const [AutofillHints.telephoneNumberNational],
               inputFormatters: [_PhoneFormat()],
               onSubmitted: (_) => submit(),
               onChanged: (_) {
-                if (invalid) setState(() => invalid = false);
+                if (invalid || error != null) {
+                  setState(() {
+                    invalid = false;
+                    error = null;
+                  });
+                }
               },
               style: phoneStyle,
               decoration: InputDecoration(
@@ -136,7 +181,7 @@ class _LoginScreenState extends State<LoginScreen> {
                 ),
                 filled: true,
                 fillColor: colors[VibicColor.surface],
-                errorText: invalid ? 'Введите 10 цифр после +7' : null,
+                errorText: invalid ? 'Введите 10 цифр после +7' : error,
                 border: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(14),
                   gapPadding: 0,
@@ -144,7 +189,8 @@ class _LoginScreenState extends State<LoginScreen> {
               ),
             ),
             const SizedBox(height: 12),
-            Text('Демовход без отправки SMS.', style: hint),
+            if (widget.api == null)
+              Text('Демовход без отправки SMS.', style: hint),
             const SizedBox(height: 38),
             FilledButton(
               style: FilledButton.styleFrom(
@@ -155,10 +201,13 @@ class _LoginScreenState extends State<LoginScreen> {
                   borderRadius: BorderRadius.circular(18),
                 ),
               ),
-              onPressed: submit,
-              child: const Text(
-                'Продолжить',
-                style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
+              onPressed: sending ? null : submit,
+              child: Text(
+                sending ? 'Отправляем код…' : 'Продолжить',
+                style: const TextStyle(
+                  fontSize: 17,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
             ),
           ],
@@ -169,8 +218,16 @@ class _LoginScreenState extends State<LoginScreen> {
 }
 
 class _CodeScreen extends StatefulWidget {
-  const _CodeScreen({required this.phone});
+  const _CodeScreen({
+    required this.api,
+    required this.phone,
+    required this.displayPhone,
+    required this.challenge,
+  });
+  final VibicApi? api;
   final String phone;
+  final String displayPhone;
+  final SmsChallenge challenge;
   @override
   State<_CodeScreen> createState() => _CodeScreenState();
 }
@@ -179,19 +236,22 @@ class _CodeScreenState extends State<_CodeScreen> {
   final code = TextEditingController();
   final focus = FocusNode();
   Timer? timer;
-  int remaining = 30;
-  bool invalid = false;
+  late int remaining;
+  late int codeLength;
+  bool busy = false;
+  String? error;
 
   @override
   void initState() {
     super.initState();
-    startTimer();
+    codeLength = widget.challenge.codeLength;
+    startTimer(widget.challenge.retryAfter);
   }
 
-  void startTimer() {
+  void startTimer(int seconds) {
     timer?.cancel();
-    final deadline = DateTime.now().add(const Duration(seconds: 30));
-    remaining = 30;
+    final deadline = DateTime.now().add(Duration(seconds: seconds));
+    remaining = seconds;
     timer = Timer.periodic(const Duration(seconds: 1), (t) {
       setState(
         () => remaining = math.max(
@@ -203,14 +263,69 @@ class _CodeScreenState extends State<_CodeScreen> {
     });
   }
 
-  void changed(String value) {
-    if (value == '123456') {
-      Navigator.pop(context, true);
+  Future<void> changed(String value) async {
+    if (busy) return;
+    setState(() => error = null);
+    if (value.length != codeLength) return;
+    final api = widget.api;
+    if (api == null) {
+      if (value == '123456') {
+        Navigator.pop(context, <String, dynamic>{});
+      } else {
+        setState(() => error = 'Неверный код. Попробуйте 123456.');
+        code.selection = TextSelection(
+          baseOffset: 0,
+          extentOffset: value.length,
+        );
+      }
       return;
     }
-    setState(() => invalid = value.length == 6);
-    if (invalid)
+    setState(() => busy = true);
+    try {
+      final user = await api.verifyCode(
+        phone: widget.phone,
+        code: value,
+        platform: defaultTargetPlatform,
+      );
+      if (mounted) Navigator.pop(context, user);
+    } on VibicProblem catch (problem) {
+      if (!mounted) return;
+      setState(() {
+        error = problem.message;
+        if (problem.code == 'code_expired') startTimer(0);
+      });
       code.selection = TextSelection(baseOffset: 0, extentOffset: value.length);
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> resend() async {
+    setState(() {
+      busy = true;
+      error = null;
+    });
+    try {
+      final challenge =
+          await widget.api?.sendCode(widget.phone) ??
+          const SmsChallenge(retryAfter: 30, codeLength: 6);
+      if (!mounted) return;
+      setState(() {
+        code.clear();
+        codeLength = challenge.codeLength;
+        startTimer(challenge.retryAfter);
+      });
+      focus.requestFocus();
+    } on VibicProblem catch (problem) {
+      if (!mounted) return;
+      setState(() {
+        error = problem.message;
+        final retryAfter = problem.retryAfter;
+        if (retryAfter != null) startTimer(retryAfter);
+      });
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
   }
 
   @override
@@ -226,122 +341,130 @@ class _CodeScreenState extends State<_CodeScreen> {
     final colors = VibicPalette.of(context);
     final title = _title.copyWith(color: colors[VibicColor.loginTitle]);
     final hint = _hint.copyWith(color: colors[VibicColor.secondaryText]);
-    return ScreenFrame(
-      child: LayoutBuilder(
-        builder: (context, size) => ListView(
-          padding: EdgeInsets.fromLTRB(
-            24,
-            math.min(215, math.max(8, (size.maxHeight - 280) * .43)),
-            24,
-            16,
-          ),
-          children: [
-            Center(child: Text('Введите код', style: title)),
-            const SizedBox(height: 10),
-            Center(child: Text('Демокод для номера', style: hint)),
-            const SizedBox(height: 6),
-            Center(
-              child: Text(
-                widget.phone,
-                style: const TextStyle(
-                  fontSize: 19,
-                  fontWeight: FontWeight.w600,
+    return PopScope(
+      canPop: !busy,
+      child: ScreenFrame(
+        child: LayoutBuilder(
+          builder: (context, size) => ListView(
+            padding: EdgeInsets.fromLTRB(
+              24,
+              math.min(215, math.max(8, (size.maxHeight - 280) * .43)),
+              24,
+              16,
+            ),
+            children: [
+              Center(child: Text('Введите код', style: title)),
+              const SizedBox(height: 10),
+              Center(
+                child: Text(
+                  widget.api == null
+                      ? 'Демокод для номера'
+                      : 'Код из SMS для номера',
+                  style: hint,
                 ),
               ),
-            ),
-            Center(
-              child: TextButton(
-                onPressed: () => Navigator.pop(context),
-                child: const Text('Изменить номер'),
+              const SizedBox(height: 6),
+              Center(
+                child: Text(
+                  widget.displayPhone,
+                  style: const TextStyle(
+                    fontSize: 19,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
               ),
-            ),
-            const SizedBox(height: 22),
-            SizedBox(
-              height: 58,
-              child: Stack(
-                fit: StackFit.expand,
-                children: [
-                  ExcludeSemantics(
-                    child: Row(
-                      children: [
-                        for (var i = 0; i < 6; i++) ...[
-                          if (i > 0) const SizedBox(width: 6),
-                          Expanded(
-                            child: Container(
-                              alignment: Alignment.center,
-                              decoration: BoxDecoration(
-                                color: colors[VibicColor.surface],
-                                borderRadius: BorderRadius.circular(12),
-                                border: Border.all(
-                                  color: invalid
-                                      ? colors[VibicColor.error]
-                                      : i == code.text.length
-                                      ? colors[VibicColor.accent]
-                                      : colors[VibicColor.codeOutline],
+              Center(
+                child: TextButton(
+                  onPressed: busy ? null : () => Navigator.pop(context),
+                  child: const Text('Изменить номер'),
+                ),
+              ),
+              const SizedBox(height: 22),
+              SizedBox(
+                height: 58,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    ExcludeSemantics(
+                      child: Row(
+                        children: [
+                          for (var i = 0; i < codeLength; i++) ...[
+                            if (i > 0) const SizedBox(width: 6),
+                            Expanded(
+                              child: Container(
+                                alignment: Alignment.center,
+                                decoration: BoxDecoration(
+                                  color: colors[VibicColor.surface],
+                                  borderRadius: BorderRadius.circular(12),
+                                  border: Border.all(
+                                    color: error != null
+                                        ? colors[VibicColor.error]
+                                        : i == code.text.length
+                                        ? colors[VibicColor.accent]
+                                        : colors[VibicColor.codeOutline],
+                                  ),
+                                ),
+                                child: Text(
+                                  i < code.text.length ? code.text[i] : '',
+                                  style: const TextStyle(fontSize: 22),
                                 ),
                               ),
-                              child: Text(
-                                i < code.text.length ? code.text[i] : '',
-                                style: const TextStyle(fontSize: 22),
-                              ),
                             ),
-                          ),
+                          ],
                         ],
-                      ],
-                    ),
-                  ),
-                  Opacity(
-                    opacity: 0,
-                    alwaysIncludeSemantics: true,
-                    child: TextField(
-                      controller: code,
-                      focusNode: focus,
-                      autofocus: true,
-                      keyboardType: TextInputType.number,
-                      decoration: const InputDecoration(
-                        labelText: 'Шестизначный код',
                       ),
-                      inputFormatters: [
-                        FilteringTextInputFormatter.digitsOnly,
-                        LengthLimitingTextInputFormatter(6),
-                      ],
-                      onChanged: changed,
                     ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 10),
-            Center(
-              child: Text(
-                invalid
-                    ? 'Неверный код. Попробуйте 123456.'
-                    : 'Тестовый код: 123456',
-                style: invalid
-                    ? TextStyle(color: colors[VibicColor.error])
-                    : hint,
-              ),
-            ),
-            Center(
-              child: TextButton(
-                onPressed: remaining > 0
-                    ? null
-                    : () {
-                        setState(() {
-                          code.clear();
-                          invalid = false;
-                          startTimer();
-                        });
-                        focus.requestFocus();
-                      },
-                child: Text(
-                  remaining > 0
-                      ? 'Отправить код снова через 00:${remaining.toString().padLeft(2, '0')}'
-                      : 'Запросить код снова',
+                    Opacity(
+                      opacity: 0,
+                      alwaysIncludeSemantics: true,
+                      child: TextField(
+                        controller: code,
+                        focusNode: focus,
+                        autofocus: true,
+                        readOnly: busy,
+                        keyboardType: TextInputType.number,
+                        autofillHints: const [AutofillHints.oneTimeCode],
+                        decoration: InputDecoration(
+                          labelText: codeLength == 6
+                              ? 'Шестизначный код'
+                              : 'Код из SMS',
+                        ),
+                        inputFormatters: [
+                          FilteringTextInputFormatter.digitsOnly,
+                          LengthLimitingTextInputFormatter(codeLength),
+                        ],
+                        onChanged: changed,
+                      ),
+                    ),
+                  ],
                 ),
               ),
-            ),
-          ],
+              const SizedBox(height: 10),
+              Center(
+                child: Text(
+                  error ??
+                      (widget.api == null
+                          ? 'Тестовый код: 123456'
+                          : busy
+                          ? 'Проверяем код…'
+                          : ''),
+                  style: error != null
+                      ? TextStyle(color: colors[VibicColor.error])
+                      : hint,
+                ),
+              ),
+              Center(
+                child: TextButton(
+                  onPressed: remaining > 0 || busy ? null : resend,
+                  child: Text(
+                    remaining > 0
+                        ? 'Отправить код снова через ${(remaining ~/ 60).toString().padLeft(2, '0')}:${(remaining % 60).toString().padLeft(2, '0')}'
+                        : 'Запросить код снова',
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );

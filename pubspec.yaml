@@ -6,10 +6,20 @@ environment:
   sdk: ^3.13.0
   flutter: '>=3.50.0'
 dependencies:
+  camera: ^0.12.2
   flutter:
     sdk: flutter
+  flutter_secure_storage: ^11.2.0
   flutter_svg: ^2.2.0
+  gal: ^3.0.1
+  http: ^1.6.0
+  just_audio: ^0.10.6
   material_ui: ^1.11.7
+  path_provider: ^2.1.6
+  qr_flutter: ^4.1.0
+  record: ^7.2.0
+  uuid: ^4.6.0
+  video_player: ^2.14.1
 dev_dependencies:
   flutter_test:
     sdk: flutter

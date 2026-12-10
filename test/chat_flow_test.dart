@@ -1,11 +1,15 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:vibic_flutter_preview/chat_recording.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vibic_flutter_preview/conversation.dart';
 import 'package:vibic_flutter_preview/demo_chats.dart';
 import 'package:vibic_flutter_preview/login.dart';
 import 'package:vibic_flutter_preview/main.dart';
 import 'package:vibic_flutter_preview/new_chat.dart';
+import 'package:vibic_flutter_preview/photo_viewer.dart';
 import 'package:vibic_flutter_preview/theme.dart';
 
 void main() {
@@ -65,12 +69,16 @@ void main() {
     );
   });
 
-  Future<void> openPreview(WidgetTester tester, {double width = 390}) async {
+  Future<void> openPreview(
+    WidgetTester tester, {
+    double width = 390,
+    Stream<int>? keyboardTargets,
+  }) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = Size(width, 844);
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
-    await tester.pumpWidget(const VibicApp());
+    await tester.pumpWidget(VibicApp(keyboardTargets: keyboardTargets));
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField), '9990000000');
     await tester.tap(find.text('Продолжить'));
@@ -78,6 +86,110 @@ void main() {
     await tester.enterText(find.byType(TextField), '123456');
     await tester.pumpAndSettle();
   }
+
+  testWidgets('photos open full screen and can be forwarded from the viewer', (
+    tester,
+  ) async {
+    await openPreview(tester);
+    await tester.tap(find.text('Анна Петрова'));
+    await tester.pumpAndSettle();
+    final photo = find.byWidgetPredicate(
+      (widget) =>
+          widget is Image && widget.semanticLabel == 'Фото из переписки',
+    );
+    await tester.tap(photo);
+    await tester.pumpAndSettle();
+
+    expect(find.byType(PhotoViewer), findsOneWidget);
+    expect(find.byType(Dialog), findsNothing);
+    expect(find.text('Сегодня, 14:21'), findsOneWidget);
+    expect(find.byTooltip('Скачать фото'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Переслать фото'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Команда студии'));
+    await tester.pumpAndSettle();
+    expect(find.text('Переслано · Анна Петрова'), findsOneWidget);
+    expect(find.byType(PhotoViewer), findsNothing);
+  });
+
+  testWidgets('recording tracks a hold, drag and release outside the button', (
+    tester,
+  ) async {
+    final events = <Object>[];
+    const label = 'Записать';
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Center(
+          child: RecordingGestureButton(
+            label: label,
+            icon: 'mic',
+            onHint: () => events.add('hint'),
+            onHold: () => events.add('hold'),
+            onDrag: events.add,
+            onRelease: () => events.add('release'),
+            onCancel: () => events.add('cancel'),
+            onHandsFree: () => events.add('hands-free'),
+          ),
+        ),
+      ),
+    );
+    final button = find.byType(RecordingGestureButton);
+    await tester.tap(button);
+    expect(events, ['hint']);
+    events.clear();
+
+    final pointer = await tester.startGesture(tester.getCenter(button));
+    await tester.pump(const Duration(milliseconds: 250));
+    await pointer.moveBy(const Offset(0, -65));
+    await pointer.up();
+    expect(events, ['hold', const Offset(0, -65), 'release']);
+  });
+
+  testWidgets('swiping up lifts the record control before locking it', (
+    tester,
+  ) async {
+    final recorder = ChatRecorder(onSend: (_) {}, onError: (_) {})
+      ..type = MessageType.voice;
+    addTearDown(recorder.dispose);
+    recorder.drag(const Offset(0, -25));
+    expect(recorder.lift, greaterThan(0));
+    expect(recorder.locked, isFalse);
+    recorder.drag(const Offset(0, -60));
+    recorder.release();
+    expect(recorder.lift, 1);
+    expect(recorder.locked, isFalse);
+    await tester.pump(ChatRecorder.lockLiftDuration);
+    expect(recorder.locked, isTrue);
+  });
+
+  testWidgets('a personal chat header opens the contact profile', (
+    tester,
+  ) async {
+    await openPreview(tester);
+    await tester.tap(find.text('Анна Петрова'));
+    await tester.pumpAndSettle();
+    expect(find.byType(RecordingGestureButton), findsNWidgets(2));
+
+    await tester.tap(find.text('Анна Петрова'));
+    await tester.pumpAndSettle();
+    expect(find.text('@anna_petrova'), findsOneWidget);
+    expect(find.text('Горы, плёночная камера и прогулки.'), findsOneWidget);
+    await tester.tap(find.text('Файлы'));
+    await tester.pumpAndSettle();
+    expect(find.text('Маршрут.pdf'), findsOneWidget);
+    await tester.tap(find.text('Добавить в контакты'));
+    await tester.pumpAndSettle();
+    expect(find.text('В контактах'), findsOneWidget);
+
+    await tester.tap(find.text('Чат'));
+    await tester.pumpAndSettle();
+    expect(find.text('Встретимся у входа в семь?'), findsOneWidget);
+    await tester.tap(find.text('Анна Петрова'));
+    await tester.pumpAndSettle();
+    expect(find.text('В контактах'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets(
     'invalid phone and code can be corrected; editing keeps the number',
@@ -354,6 +466,46 @@ void main() {
       expect(controller.position.extentBefore, greaterThan(0));
     }
   });
+
+  testWidgets(
+    'Android chat uses the keyboard destination from the first frame',
+    (tester) async {
+      final targets = StreamController<int>.broadcast();
+      addTearDown(targets.close);
+      addTearDown(tester.view.resetViewInsets);
+      await openPreview(tester, keyboardTargets: targets.stream);
+      await tester.tap(find.text('Анна Петрова'));
+      await tester.pumpAndSettle();
+
+      final input = find.byType(TextField);
+      final latest = find.text('Встретимся у входа в семь?');
+      final closedInput = tester.getBottomLeft(input).dy;
+      final closedMessage = tester.getBottomLeft(latest).dy;
+      await tester.tap(input);
+      targets.add(300);
+      await tester.pump();
+      final openInput = tester.getBottomLeft(input).dy;
+      final openMessage = tester.getBottomLeft(latest).dy;
+      expect(closedInput - openInput, 279);
+      expect(closedMessage - openMessage, 279);
+
+      for (final inset in [24.0, 160.0, 300.0]) {
+        tester.view.viewInsets = FakeViewPadding(bottom: inset);
+        await tester.pump();
+        expect(tester.getBottomLeft(input).dy, openInput);
+        expect(tester.getBottomLeft(latest).dy, openMessage);
+      }
+
+      targets.add(0);
+      await tester.pump();
+      for (final inset in [300.0, 160.0, 0.0]) {
+        tester.view.viewInsets = FakeViewPadding(bottom: inset);
+        await tester.pump();
+        expect(tester.getBottomLeft(input).dy, closedInput);
+        expect(tester.getBottomLeft(latest).dy, closedMessage);
+      }
+    },
+  );
 
   testWidgets('opening a chat and sending text updates the preview', (
     tester,
