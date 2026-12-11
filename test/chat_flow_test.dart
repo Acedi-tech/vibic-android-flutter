@@ -223,7 +223,7 @@ void main() {
     expect(find.text('Сообщество'), findsOneWidget);
     expect(find.text('Вайб'), findsOneWidget);
     expect(find.text('была сегодня в 10:08'), findsOneWidget);
-    expect(tester.getTopLeft(find.byType(TextField)), const Offset(16, 102));
+    expect(tester.getTopLeft(find.byType(TextField)), const Offset(16, 97));
     expect(tester.getSize(find.byType(TextField)), const Size(358, 42));
 
     await tester.enterText(find.byType(TextField), '  МАРИЯ ');

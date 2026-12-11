@@ -94,7 +94,7 @@ class _SessionHomeState extends State<SessionHome> {
     if (user['first_name'] == null) {
       return _NameScreen(api: widget.api, onSaved: _signedIn);
     }
-    return ChatsScreen(api: widget.api);
+    return ChatsScreen(api: widget.api, user: user);
   }
 }
 
@@ -142,32 +142,32 @@ class _NameScreenState extends State<_NameScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return ScreenFrame(
-      child: ListView(
-        padding: const EdgeInsets.fromLTRB(24, 72, 24, 24),
-        children: [
-          Text(
-            'Как вас зовут?',
-            textAlign: TextAlign.center,
-            style: Theme.of(context).textTheme.headlineMedium,
-          ),
-          const SizedBox(height: 32),
-          TextField(
-            controller: _name,
-            readOnly: _saving,
-            textCapitalization: TextCapitalization.words,
-            textInputAction: TextInputAction.done,
-            inputFormatters: [LengthLimitingTextInputFormatter(64)],
-            onSubmitted: (_) => _save(),
-            decoration: InputDecoration(labelText: 'Имя', errorText: _error),
-          ),
-          const SizedBox(height: 24),
-          FilledButton(
-            onPressed: _saving ? null : _save,
-            child: Text(_saving ? 'Сохраняем…' : 'Продолжить'),
-          ),
-        ],
+    return AuthForm(
+      title: 'Как вас зовут?',
+      subtitle: 'Это имя увидят ваши собеседники.',
+      fieldLabel: 'Имя',
+      fieldGap: 39,
+      field: TextField(
+        controller: _name,
+        readOnly: _saving,
+        textCapitalization: TextCapitalization.words,
+        textInputAction: TextInputAction.done,
+        inputFormatters: [LengthLimitingTextInputFormatter(64)],
+        onSubmitted: (_) => _save(),
+        style: const TextStyle(fontSize: 16, height: 1.25),
+        decoration: authFieldDecoration(
+          context,
+          hintText: 'Например, Анна',
+          errorText: _error,
+        ),
       ),
+      actions: [
+        const SizedBox(height: 24),
+        AuthContinueButton(
+          onPressed: _saving ? null : _save,
+          label: _saving ? 'Сохраняем…' : 'Продолжить',
+        ),
+      ],
     );
   }
 }

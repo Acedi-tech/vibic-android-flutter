@@ -49,6 +49,9 @@ class _ConversationScreenState extends State<ConversationScreen> {
   bool _loadingHistory = false;
   bool _hasOlder = false;
   bool _sending = false;
+  late bool _muted = widget.api == null
+      ? _contactPreferences.muted
+      : widget.chat.muted;
   String? _historyError;
   String? _pendingText;
   String? _pendingId;
@@ -57,6 +60,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
   late final _recorder = ChatRecorder(onSend: _append, onError: _showError);
   late final _playback = ChatPlayback(
     onError: () => _showError('Не удалось воспроизвести сообщение.'),
+    loadMedia: widget.api?.mediaUrl,
   );
   late final AppLifecycleListener _lifecycle;
   late final List<PreviewMessage> _messages = [
@@ -93,6 +97,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
       final page = await widget.api!.history(
         widget.chat.serverId!,
         before: before,
+        readByOthers: widget.chat.readByOthers,
       );
       if (!mounted) return;
       setState(() {
@@ -254,9 +259,16 @@ class _ConversationScreenState extends State<ConversationScreen> {
           chat: widget.chat,
           messages: List.unmodifiable(_messages),
           contactAdded: _contactPreferences.added,
-          muted: _contactPreferences.muted,
-          onContactChanged: (value) => _contactPreferences.added = value,
-          onMuteChanged: (value) => _contactPreferences.muted = value,
+          muted: _muted,
+          loadMedia: widget.api?.mediaUrl,
+          onContactChanged: widget.api == null
+              ? (value) => _contactPreferences.added = value
+              : null,
+          onMuteChanged: (value) async {
+            await widget.api?.setMuted(widget.chat.serverId!, value);
+            _muted = value;
+            _contactPreferences.muted = value;
+          },
           onFindMessage: (index) {
             WidgetsBinding.instance.addPostFrameCallback(
               (_) => unawaited(_showMessage(index)),
@@ -273,11 +285,17 @@ class _ConversationScreenState extends State<ConversationScreen> {
     final forward = await Navigator.of(context).push<bool>(
       MaterialPageRoute(
         builder: (_) => PhotoViewer(
-          asset: 'assets/${message.fullImage ?? message.content}',
+          asset: message.mediaId == null
+              ? 'assets/${message.fullImage ?? message.content}'
+              : null,
+          mediaId: message.mediaId,
+          loadMedia: widget.api?.mediaUrl,
           author:
               message.forwardedFrom ??
               (message.outgoing ? 'Вы' : widget.chat.name),
-          time: message.time,
+          time: message.createdAt == null
+              ? 'Сегодня, ${message.time}'
+              : '${_dateLabel(message.createdAt!)}, ${message.time}',
           canForward: true,
         ),
       ),
@@ -286,8 +304,10 @@ class _ConversationScreenState extends State<ConversationScreen> {
   }
 
   Future<void> _showMessage(int index) async {
+    if (index < 0 || index >= _messages.length) return;
     while (mounted && _scroll.hasClients) {
-      final anchor = _messageKeys[index]?.currentContext;
+      final anchor =
+          _messageKeys[_messages[index].serverId ?? index]?.currentContext;
       if (anchor != null) {
         await Scrollable.ensureVisible(
           anchor,
@@ -298,11 +318,11 @@ class _ConversationScreenState extends State<ConversationScreen> {
       }
       final position = _scroll.position;
       final current = position.pixels;
-      final isOlder = _messageKeys.entries.any(
+      final isOlder = _messages.asMap().entries.any(
         (entry) =>
-            entry.key is int &&
-            (entry.key as int) > index &&
-            entry.value.currentContext != null,
+            entry.key > index &&
+            _messageKeys[entry.value.serverId ?? entry.key]?.currentContext !=
+                null,
       );
       if (position.viewportDimension <= 0) return;
       final step = position.viewportDimension * .8;
@@ -341,7 +361,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
     final closedBottom =
         math.max(24.0, MediaQuery.viewPaddingOf(context).bottom) + 13;
     final composerHeight = math.max(
-      52.0,
+      50.0,
       MediaQuery.textScalerOf(context).scale(_Composer.fontSize) * 1.25 + 12,
     );
     final composer = RepaintBoundary(
@@ -418,12 +438,12 @@ class _ConversationScreenState extends State<ConversationScreen> {
                     : const Duration(milliseconds: 160),
                 child: _ConversationHeader(
                   widget.chat,
-                  onOpenProfile:
-                      server == null && widget.chat.type == ChatType.personal
+                  onOpenProfile: widget.chat.type == ChatType.personal
                       ? _openProfile
                       : null,
                   onRefresh: server == null ? null : _loadHistory,
                   refreshing: _loadingHistory || _sending,
+                  loadMedia: server?.mediaUrl,
                 ),
               ),
             ),
@@ -507,7 +527,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
       keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.manual,
       padding: EdgeInsets.fromLTRB(16, 23, 16, 10 + composerInset),
       children: [
-        for (var index = _messages.length - 1; index >= 0; index--)
+        for (var index = _messages.length - 1; index >= 0; index--) ...[
           Padding(
             key: _messageKeys.putIfAbsent(
               _messages[index].serverId ?? index,
@@ -519,8 +539,24 @@ class _ConversationScreenState extends State<ConversationScreen> {
               onActions: () => _actions(index),
               playback: _playback,
               onOpenPhoto: () => _openPhoto(_messages[index]),
+              loadMedia: widget.api?.mediaUrl,
             ),
           ),
+          if (_messages[index].createdAt case final date?
+              when index == 0 ||
+                  !DateUtils.isSameDay(date, _messages[index - 1].createdAt))
+            Padding(
+              padding: const EdgeInsets.fromLTRB(0, 0, 0, 18),
+              child: Text(
+                _dateLabel(date),
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 12,
+                  color: colors[VibicColor.mutedText],
+                ),
+              ),
+            ),
+        ],
         if (_hasOlder)
           Center(
             child: TextButton(
@@ -550,6 +586,30 @@ class _ConversationScreenState extends State<ConversationScreen> {
     if (next == _messages.length) return 14;
     return _messages[next].type == MessageType.photo ? 4 : 14;
   }
+}
+
+String _dateLabel(DateTime date) {
+  const months = [
+    'января',
+    'февраля',
+    'марта',
+    'апреля',
+    'мая',
+    'июня',
+    'июля',
+    'августа',
+    'сентября',
+    'октября',
+    'ноября',
+    'декабря',
+  ];
+  final now = DateTime.now();
+  final day = '${date.day} ${months[date.month - 1]}';
+  if (DateUtils.isSameDay(date, now)) return 'Сегодня, $day';
+  if (DateUtils.isSameDay(date, DateTime(now.year, now.month, now.day - 1))) {
+    return 'Вчера, $day';
+  }
+  return date.year == now.year ? day : '$day ${date.year}';
 }
 
 class _HistoryScrollPhysics extends ScrollPhysics {
@@ -592,12 +652,14 @@ class _ConversationHeader extends StatelessWidget {
     required this.onOpenProfile,
     required this.onRefresh,
     required this.refreshing,
+    this.loadMedia,
   });
 
   final PreviewChat chat;
   final VoidCallback? onOpenProfile;
   final VoidCallback? onRefresh;
   final bool refreshing;
+  final Future<Uri> Function(String)? loadMedia;
 
   @override
   Widget build(BuildContext context) {
@@ -627,7 +689,7 @@ class _ConversationHeader extends StatelessWidget {
               borderRadius: BorderRadius.circular(20),
               child: Row(
                 children: [
-                  ChatAvatar(chat, size: 43),
+                  ChatAvatar(chat, size: 43, loadMedia: loadMedia),
                   const SizedBox(width: 12),
                   Expanded(
                     child: Column(
@@ -658,22 +720,41 @@ class _ConversationHeader extends StatelessWidget {
               ),
             ),
           ),
-          DecoratedBox(
-            decoration: BoxDecoration(
-              color: colors[VibicColor.chatMenu],
-              shape: BoxShape.circle,
+          PopupMenuButton<String>(
+            tooltip: 'Меню чата',
+            enabled: onRefresh != null && !refreshing,
+            padding: EdgeInsets.zero,
+            onSelected: (_) => onRefresh?.call(),
+            itemBuilder: (_) => const [
+              PopupMenuItem(
+                value: 'refresh',
+                child: Text('Обновить переписку'),
+              ),
+            ],
+            child: Container(
+              width: 40,
+              height: 40,
+              decoration: BoxDecoration(
+                color: colors[VibicColor.chatMenu],
+                shape: BoxShape.circle,
+              ),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  for (var dot = 0; dot < 3; dot++) ...[
+                    if (dot > 0) const SizedBox(height: 3.8),
+                    Container(
+                      width: 3.2,
+                      height: 3.2,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: colors[VibicColor.newChatText],
+                      ),
+                    ),
+                  ],
+                ],
+              ),
             ),
-            child: onRefresh == null
-                ? const _PreviewIcon(
-                    label: 'Меню чата',
-                    icon: Icon(Icons.more_vert, size: 21),
-                    size: 40,
-                  )
-                : IconButton(
-                    tooltip: 'Обновить переписку',
-                    onPressed: refreshing ? null : onRefresh,
-                    icon: const Icon(Icons.refresh, size: 21),
-                  ),
           ),
         ],
       ),
@@ -711,18 +792,17 @@ class _Composer extends StatelessWidget {
         padding: const EdgeInsets.fromLTRB(7, 2, 9, 2),
         child: Row(
           children: [
-            if (!textOnly)
-              DecoratedBox(
-                decoration: BoxDecoration(
-                  color: colors[VibicColor.attachmentButton],
-                  shape: BoxShape.circle,
-                ),
-                child: const _PreviewIcon(
-                  label: 'Вложение',
-                  size: 36,
-                  icon: AssetIcon('attach', 20),
-                ),
+            DecoratedBox(
+              decoration: BoxDecoration(
+                color: colors[VibicColor.attachmentButton],
+                shape: BoxShape.circle,
               ),
+              child: const _PreviewIcon(
+                label: 'Вложение',
+                size: 36,
+                icon: AssetIcon('attach', 20),
+              ),
+            ),
             const SizedBox(width: 10),
             Expanded(
               child: TextField(
@@ -733,7 +813,7 @@ class _Composer extends StatelessWidget {
                 style: const TextStyle(fontSize: fontSize, height: 1.25),
                 decoration: InputDecoration(
                   hintText: 'Сообщение',
-                  hintStyle: TextStyle(color: colors[VibicColor.secondaryText]),
+                  hintStyle: TextStyle(color: colors[VibicColor.emojiIcon]),
                   isCollapsed: true,
                   border: InputBorder.none,
                 ),
@@ -752,25 +832,35 @@ class _Composer extends StatelessWidget {
                     ),
                   );
                 }
-                if (textOnly) return const SizedBox.shrink();
                 return Row(
                   children: [
                     const _PreviewIcon(
                       label: 'Эмодзи',
                       icon: AssetIcon('smile', 22),
                     ),
-                    _recordButton(
-                      context,
-                      MessageType.videoNote,
-                      'Записать видеосообщение',
-                      'camera',
-                    ),
-                    _recordButton(
-                      context,
-                      MessageType.voice,
-                      'Записать голосовое сообщение',
-                      'mic',
-                    ),
+                    if (textOnly) ...[
+                      const _PreviewIcon(
+                        label: 'Видеосообщение',
+                        icon: AssetIcon('camera', 22),
+                      ),
+                      const _PreviewIcon(
+                        label: 'Голосовое сообщение',
+                        icon: AssetIcon('mic', 22),
+                      ),
+                    ] else ...[
+                      _recordButton(
+                        context,
+                        MessageType.videoNote,
+                        'Записать видеосообщение',
+                        'camera',
+                      ),
+                      _recordButton(
+                        context,
+                        MessageType.voice,
+                        'Записать голосовое сообщение',
+                        'mic',
+                      ),
+                    ],
                   ],
                 );
               },
@@ -835,10 +925,12 @@ class _MessageBubble extends StatelessWidget {
     required this.onActions,
     required this.playback,
     required this.onOpenPhoto,
+    this.loadMedia,
   });
   final VoidCallback onActions;
   final ChatPlayback playback;
   final VoidCallback onOpenPhoto;
+  final Future<Uri> Function(String)? loadMedia;
 
   final PreviewMessage message;
 
@@ -851,7 +943,11 @@ class _MessageBubble extends StatelessWidget {
         final bubble = switch (message.type) {
           MessageType.photo => SizedBox(
             width: math.min(250, constraints.maxWidth),
-            child: _PhotoMessage(message, onTap: onOpenPhoto),
+            child: _PhotoMessage(
+              message,
+              onTap: onOpenPhoto,
+              loadMedia: loadMedia,
+            ),
           ),
           MessageType.voice => SizedBox(
             width: math.min(229, constraints.maxWidth),
@@ -965,10 +1061,11 @@ class _Timestamp extends StatelessWidget {
 }
 
 class _PhotoMessage extends StatelessWidget {
-  const _PhotoMessage(this.message, {required this.onTap});
+  const _PhotoMessage(this.message, {required this.onTap, this.loadMedia});
 
   final PreviewMessage message;
   final VoidCallback onTap;
+  final Future<Uri> Function(String)? loadMedia;
 
   @override
   Widget build(BuildContext context) {
@@ -983,11 +1080,22 @@ class _PhotoMessage extends StatelessWidget {
           children: [
             GestureDetector(
               onTap: onTap,
-              child: Image.asset(
-                image,
-                fit: BoxFit.cover,
-                semanticLabel: 'Фото из переписки',
-              ),
+              child: message.mediaId == null || loadMedia == null
+                  ? Image.asset(
+                      image,
+                      fit: BoxFit.cover,
+                      semanticLabel: 'Фото из переписки',
+                    )
+                  : ServerImage(
+                      id: message.mediaId!,
+                      loadMedia: loadMedia!,
+                      fit: BoxFit.cover,
+                      semanticLabel: 'Фото из переписки',
+                      fallback: ColoredBox(
+                        color: colors[VibicColor.surface],
+                        child: const Center(child: Icon(Icons.image_outlined)),
+                      ),
+                    ),
             ),
             Positioned(
               bottom: 5,
@@ -1051,7 +1159,7 @@ class _VoiceMessage extends StatelessWidget {
 
   Widget _buildBubble(BuildContext context) {
     final colors = VibicPalette.of(context);
-    final hasAudio = message.mediaPath != null;
+    final hasAudio = message.mediaPath != null || message.mediaId != null;
     final active = identical(message, playback.active);
     final playing = active && playback.playing;
     final bars = message.waveform.isEmpty
@@ -1122,7 +1230,11 @@ class _VoiceMessage extends StatelessWidget {
                       ),
                     ),
                   ),
-                  _Timestamp(message.content),
+                  _Timestamp(switch (message.duration) {
+                    final duration? =>
+                      '${duration.inMinutes}:${(duration.inSeconds % 60).toString().padLeft(2, '0')}',
+                    null => message.content,
+                  }),
                 ],
               ),
             ),

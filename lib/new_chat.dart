@@ -1,12 +1,22 @@
 import 'package:material_ui/material_ui.dart';
 
-import 'demo_chats.dart';
 import 'chat_api.dart';
-import 'vibic_api.dart';
+import 'chat_creation.dart';
+import 'demo_chats.dart';
 import 'theme.dart';
+import 'vibic_api.dart';
 
 class NewChatScreen extends StatefulWidget {
-  const NewChatScreen({super.key});
+  const NewChatScreen({
+    this.api,
+    this.people = const [],
+    this.initialQuery = '',
+    super.key,
+  });
+
+  final ChatApi? api;
+  final List<PreviewChat> people;
+  final String initialQuery;
 
   @override
   State<NewChatScreen> createState() => _NewChatScreenState();
@@ -20,7 +30,7 @@ class _NewChatScreenState extends State<NewChatScreen> {
     'Алексей': 'был вчера',
     'Мария': 'была недавно',
   };
-  static final _people = [
+  static final _demoPeople = [
     ...demoChats.where((chat) => chat.type == ChatType.personal),
     const PreviewChat(
       name: 'Мария',
@@ -30,29 +40,125 @@ class _NewChatScreenState extends State<NewChatScreen> {
     ),
   ];
 
-  String _query = '';
+  late final _searchText = TextEditingController(text: widget.initialQuery);
+  late String _query = widget.initialQuery.trim().toLowerCase();
+  List<PreviewChat> _remotePeople = const [];
+  bool _searched = false;
+  bool _busy = false;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.api != null && _query.isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _search();
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _searchText.dispose();
+    super.dispose();
+  }
+
+  Future<void> _request(Future<void> Function() work) async {
+    if (_busy) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await work();
+    } on VibicProblem catch (problem) {
+      if (mounted) setState(() => _error = problem.message);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _search() async {
+    final api = widget.api;
+    final query = _searchText.text.trim();
+    if (api == null || query.isEmpty || _busy) return;
+    FocusScope.of(context).unfocus();
+    await _request(() async {
+      final matches = await api.search(query);
+      if (!mounted) return;
+      setState(() {
+        _remotePeople = matches.map(userPreview).toList();
+        _searched = true;
+      });
+    });
+  }
+
+  void _selectPerson(PreviewChat person) {
+    if (_busy) return;
+    final api = widget.api;
+    if (api == null || person.serverId != null) {
+      Navigator.pop(context, person);
+      return;
+    }
+    final userId = person.peerId;
+    if (userId == null) return;
+    _request(() async {
+      final chat = await api.openPrivate(userId);
+      if (mounted) Navigator.pop(context, chat);
+    });
+  }
 
   void _showUnavailable() {
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
-      ..showSnackBar(
-        const SnackBar(content: Text('Создание пока недоступно в демоверсии')),
-      );
+      ..showSnackBar(const SnackBar(content: Text('Создание пока недоступно')));
+  }
+
+  Future<void> _create({required bool channel}) async {
+    final api = widget.api;
+    if (api == null) {
+      _showUnavailable();
+      return;
+    }
+    if (_busy) return;
+    FocusScope.of(context).unfocus();
+    final chat = await Navigator.of(context).push<PreviewChat>(
+      MaterialPageRoute(
+        builder: (_) => channel
+            ? ChatCreationScreen(api: api)
+            : GroupParticipantsScreen(api: api, people: widget.people),
+      ),
+    );
+    if (mounted && chat != null) Navigator.pop(context, chat);
   }
 
   @override
   Widget build(BuildContext context) {
     final colors = VibicPalette.of(context);
-    final matches = _people.where(
-      (person) => person.name.toLowerCase().contains(_query),
-    );
+    final known = widget.api == null ? _demoPeople : widget.people;
+    final localMatches = known
+        .where(
+          (person) => [
+            person.name,
+            person.username ?? '',
+            if (person.username != null) '@${person.username}',
+            person.phone ?? '',
+          ].any((value) => value.toLowerCase().contains(_query)),
+        )
+        .toList();
+    final matches = [
+      ...localMatches,
+      ..._remotePeople.where(
+        (person) => !localMatches.any((match) => match.peerId == person.peerId),
+      ),
+    ];
 
     return ScreenFrame(
       minimum: const EdgeInsets.only(top: 40, bottom: 24),
       child: Column(
         children: [
           SizedBox(
-            height: 50,
+            height: 45,
             child: Stack(
               fit: StackFit.expand,
               children: [
@@ -61,7 +167,7 @@ class _NewChatScreenState extends State<NewChatScreen> {
                     'Новый чат',
                     style: TextStyle(
                       color: colors[VibicColor.newChatText],
-                      fontSize: 20,
+                      fontSize: 18,
                       height: 26 / 20,
                       fontWeight: FontWeight.w600,
                     ),
@@ -102,22 +208,33 @@ class _NewChatScreenState extends State<NewChatScreen> {
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
               children: [
                 TextField(
-                  onChanged: (query) =>
-                      setState(() => _query = query.trim().toLowerCase()),
+                  controller: _searchText,
+                  readOnly: _busy,
+                  onChanged: (query) => setState(() {
+                    _query = query.trim().toLowerCase();
+                    _remotePeople = const [];
+                    _searched = false;
+                    _error = null;
+                  }),
+                  onSubmitted: (_) => _search(),
                   textInputAction: TextInputAction.search,
                   style: TextStyle(
                     color: colors[VibicColor.newChatText],
                     fontSize: 14,
                     height: 19 / 14,
+                    letterSpacing: 0,
                   ),
                   decoration: InputDecoration(
                     hintText: 'Поиск людей',
                     hintStyle: TextStyle(
                       color: colors[VibicColor.newChatSecondaryText],
                     ),
-                    prefixIcon: const Padding(
-                      padding: EdgeInsets.fromLTRB(13, 0, 7, 0),
-                      child: AssetIcon('new-chat-search', 19),
+                    prefixIcon: InkWell(
+                      onTap: widget.api == null || _busy ? null : _search,
+                      child: const Padding(
+                        padding: EdgeInsets.fromLTRB(13, 0, 7, 0),
+                        child: AssetIcon('new-chat-search', 19),
+                      ),
                     ),
                     prefixIconConstraints: const BoxConstraints(minHeight: 42),
                     contentPadding: const EdgeInsets.fromLTRB(0, 0, 14, 0),
@@ -145,7 +262,7 @@ class _NewChatScreenState extends State<NewChatScreen> {
                           iconBackground:
                               colors[VibicColor.communityIconBackground],
                           accent: colors[VibicColor.communityAccent],
-                          onTap: _showUnavailable,
+                          onTap: () => _create(channel: false),
                         ),
                       ),
                       const SizedBox(width: 10),
@@ -157,7 +274,7 @@ class _NewChatScreenState extends State<NewChatScreen> {
                           background: colors[VibicColor.vibeCard],
                           iconBackground: colors[VibicColor.vibeIconBackground],
                           accent: colors[VibicColor.vibeAccent],
-                          onTap: _showUnavailable,
+                          onTap: () => _create(channel: true),
                         ),
                       ),
                     ],
@@ -176,9 +293,17 @@ class _NewChatScreenState extends State<NewChatScreen> {
                     ),
                   ),
                 ),
-                if (matches.isEmpty)
+                if (_busy) const LinearProgressIndicator(),
+                if (_error case final error?)
                   Text(
-                    'Люди не найдены',
+                    error,
+                    style: TextStyle(color: colors[VibicColor.error]),
+                  ),
+                if (matches.isEmpty && !_busy && _error == null)
+                  Text(
+                    widget.api != null && !_searched
+                        ? 'Введите ник или номер телефона и нажмите «Поиск».'
+                        : 'Люди не найдены',
                     style: TextStyle(
                       color: colors[VibicColor.newChatSecondaryText],
                     ),
@@ -188,7 +313,15 @@ class _NewChatScreenState extends State<NewChatScreen> {
                     padding: const EdgeInsets.only(bottom: 17),
                     child: _PersonRow(
                       person: person,
-                      status: _statusByName[person.name]!,
+                      status: widget.api == null
+                          ? _statusByName[person.name]!
+                          : person.online
+                          ? 'в сети'
+                          : person.username == null
+                          ? ''
+                          : '@${person.username}',
+                      loadMedia: widget.api?.mediaUrl,
+                      onTap: () => _selectPerson(person),
                     ),
                   ),
               ],
@@ -293,16 +426,23 @@ class _CreationCard extends StatelessWidget {
 }
 
 class _PersonRow extends StatelessWidget {
-  const _PersonRow({required this.person, required this.status});
+  const _PersonRow({
+    required this.person,
+    required this.status,
+    required this.onTap,
+    this.loadMedia,
+  });
 
   final PreviewChat person;
   final String status;
+  final VoidCallback onTap;
+  final Future<Uri> Function(String)? loadMedia;
 
   @override
   Widget build(BuildContext context) {
     final colors = VibicPalette.of(context);
     return InkWell(
-      onTap: () => Navigator.pop(context, person),
+      onTap: onTap,
       child: ConstrainedBox(
         constraints: const BoxConstraints(minHeight: 56),
         child: Padding(
@@ -312,9 +452,12 @@ class _PersonRow extends StatelessWidget {
               ChatAvatar(
                 person,
                 size: 48,
-                image: person.image?.startsWith('new-chat-') == true
-                    ? person.image
-                    : 'new-chat-${person.image}',
+                image: switch (person.image) {
+                  final image? when !image.startsWith('new-chat-') =>
+                    'new-chat-$image',
+                  final image => image,
+                },
+                loadMedia: loadMedia,
               ),
               const SizedBox(width: 14),
               Expanded(
@@ -330,137 +473,26 @@ class _PersonRow extends StatelessWidget {
                         fontWeight: FontWeight.w600,
                       ),
                     ),
-                    const SizedBox(height: 5),
-                    Text(
-                      status,
-                      style: TextStyle(
-                        color:
-                            colors[person.online
-                                ? VibicColor.newChatOnline
-                                : VibicColor.newChatSecondaryText],
-                        fontSize: 13,
-                        height: 17 / 13,
+                    if (status.isNotEmpty) ...[
+                      const SizedBox(height: 5),
+                      Text(
+                        status,
+                        style: TextStyle(
+                          color:
+                              colors[person.online
+                                  ? VibicColor.newChatOnline
+                                  : VibicColor.newChatSecondaryText],
+                          fontSize: 13,
+                          height: 17 / 13,
+                        ),
                       ),
-                    ),
+                    ],
                   ],
                 ),
               ),
             ],
           ),
         ),
-      ),
-    );
-  }
-}
-
-class ServerNewChatScreen extends StatefulWidget {
-  const ServerNewChatScreen({required this.api, super.key});
-
-  final ChatApi api;
-
-  @override
-  State<ServerNewChatScreen> createState() => _ServerNewChatScreenState();
-}
-
-class _ServerNewChatScreenState extends State<ServerNewChatScreen> {
-  final _query = TextEditingController();
-  List<VibicJson>? _results;
-  bool _busy = false;
-  String? _error;
-
-  Future<void> _search() async {
-    if (_busy || _query.text.trim().isEmpty) return;
-    FocusScope.of(context).unfocus();
-    await _run(() async {
-      final users = await widget.api.search(_query.text.trim());
-      if (mounted) setState(() => _results = users);
-    });
-  }
-
-  Future<void> _open(VibicJson user) => _run(() async {
-    final chat = await widget.api.openPrivate(user['id'] as String);
-    if (mounted) Navigator.pop(context, chat);
-  });
-
-  Future<void> _run(Future<void> Function() action) async {
-    if (_busy) return;
-    setState(() {
-      _busy = true;
-      _error = null;
-    });
-    try {
-      await action();
-    } on VibicProblem catch (error) {
-      if (mounted) setState(() => _error = error.message);
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-  @override
-  void dispose() {
-    _query.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return ScreenFrame(
-      child: Column(
-        children: [
-          Row(
-            children: [
-              const BackButton(),
-              Text('Новый чат', style: Theme.of(context).textTheme.titleLarge),
-            ],
-          ),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-            child: TextField(
-              controller: _query,
-              readOnly: _busy,
-              textInputAction: TextInputAction.search,
-              onSubmitted: (_) => _search(),
-              onChanged: (_) => setState(() {
-                _results = null;
-                _error = null;
-              }),
-              decoration: InputDecoration(
-                labelText: 'Номер телефона или ник',
-                suffixIcon: IconButton(
-                  onPressed: _busy ? null : _search,
-                  tooltip: 'Найти',
-                  icon: const Icon(Icons.search),
-                ),
-              ),
-            ),
-          ),
-          if (_busy) const LinearProgressIndicator(),
-          if (_error case final error?)
-            Padding(
-              padding: const EdgeInsets.all(16),
-              child: Text(error, textAlign: TextAlign.center),
-            ),
-          if (_results?.isEmpty == true)
-            const Padding(
-              padding: EdgeInsets.all(16),
-              child: Text('Пользователи не найдены'),
-            ),
-          Expanded(
-            child: ListView(
-              children: [
-                for (final user in _results ?? const <VibicJson>[])
-                  ListTile(
-                    title: Text(displayName(user)),
-                    subtitle: user['username'] == null
-                        ? null
-                        : Text('@${user['username']}'),
-                    onTap: _busy ? null : () => _open(user),
-                  ),
-              ],
-            ),
-          ),
-        ],
       ),
     );
   }

@@ -17,7 +17,7 @@ enum VibicColor {
   outgoingBubble(Color(0xff7742c9)),
   onOutgoingBubble(Color(0xfff9f7fa)),
   onOutgoingTimestamp(Color(0xffead3ff)),
-  composeAction(Color(0xff8650d6)),
+  composeAction(Color(0xff8150c6)),
   navigationShadow(Color(0x33080411)),
   profileAvatar(Color(0xff68527a)),
   online(Color(0xff85d5ba)),
@@ -38,8 +38,10 @@ enum VibicColor {
   wavePlayed(Color(0xffa879ff)),
   waveIdle(Color(0xff928b99)),
   loginTitle(Color(0xffc79af9)),
+  loginSurface(Color(0xff242127)),
+  loginSecondary(Color(0xffb9b0c2)),
   loginAction(Color(0xff8550d1)),
-  onLoginAction(Colors.white),
+  onLoginAction(Color(0xfff8f5fa)),
   codeOutline(Color(0xff463d50)),
   error(Colors.redAccent),
   attachmentIcon(Color(0xffcda6ff)),
@@ -114,10 +116,11 @@ ThemeData vibicTheme({
 }
 
 class AssetIcon extends StatelessWidget {
-  const AssetIcon(this.name, this.size, {super.key});
+  const AssetIcon(this.name, this.size, {this.tint, super.key});
 
   final String name;
   final double size;
+  final Color? tint;
 
   static const _colors = {
     'attach': VibicColor.attachmentIcon,
@@ -144,7 +147,8 @@ class AssetIcon extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final role = _colors[name];
-    final color = role == null ? null : VibicPalette.of(context)[role];
+    final color =
+        tint ?? (role == null ? null : VibicPalette.of(context)[role]);
     return SvgPicture.asset(
       'assets/$name.svg',
       width: size,
@@ -190,29 +194,105 @@ class ScreenFrame extends StatelessWidget {
 }
 
 class ChatAvatar extends StatelessWidget {
-  const ChatAvatar(this.chat, {this.size = 51, this.image, super.key});
+  const ChatAvatar(
+    this.chat, {
+    this.size = 48,
+    this.image,
+    this.loadMedia,
+    this.initials,
+    super.key,
+  });
 
   final PreviewChat chat;
   final double size;
   final String? image;
+  final Future<Uri> Function(String)? loadMedia;
+  final String? initials;
 
   @override
   Widget build(BuildContext context) {
     final avatar = image ?? chat.image;
+    final fallback = Text(
+      initials ?? chat.initials ?? '',
+      style: TextStyle(
+        color: chat.initialsColor,
+        fontSize: initials == null ? 20 : 16,
+        fontWeight: initials == null ? FontWeight.w700 : FontWeight.w600,
+      ),
+    );
+    if (chat.avatarId case final id?
+        when initials == null && loadMedia != null) {
+      return SizedBox.square(
+        dimension: size,
+        child: ClipOval(
+          child: ColoredBox(
+            color: chat.avatarColor,
+            child: ServerImage(
+              id: id,
+              loadMedia: loadMedia!,
+              fit: BoxFit.cover,
+              fallback: Center(child: fallback),
+            ),
+          ),
+        ),
+      );
+    }
     return CircleAvatar(
       radius: size / 2,
-      backgroundImage: avatar == null ? null : AssetImage('assets/$avatar'),
-      backgroundColor: chat.avatarColor,
-      child: avatar == null
-          ? Text(
-              chat.initials ?? '',
-              style: TextStyle(
-                color: chat.initialsColor,
-                fontSize: 20,
-                fontWeight: FontWeight.w700,
-              ),
-            )
-          : null,
+      backgroundImage: avatar == null || initials != null
+          ? null
+          : AssetImage('assets/$avatar'),
+      backgroundColor: initials != null && chat.type == ChatType.personal
+          ? VibicPalette.of(context)[VibicColor.profileAvatar]
+          : chat.avatarColor,
+      child: avatar == null || initials != null ? fallback : null,
     );
   }
+}
+
+class ServerImage extends StatefulWidget {
+  const ServerImage({
+    required this.id,
+    required this.loadMedia,
+    required this.fit,
+    required this.fallback,
+    this.semanticLabel,
+    super.key,
+  });
+
+  final String id;
+  final Future<Uri> Function(String) loadMedia;
+  final BoxFit fit;
+  final Widget fallback;
+  final String? semanticLabel;
+
+  @override
+  State<ServerImage> createState() => _ServerImageState();
+}
+
+class _ServerImageState extends State<ServerImage> {
+  late Future<Uri> _link = widget.loadMedia(widget.id);
+
+  @override
+  void didUpdateWidget(ServerImage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.id != widget.id || oldWidget.loadMedia != widget.loadMedia) {
+      _link = widget.loadMedia(widget.id);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<Uri>(
+    future: _link,
+    builder: (context, snapshot) {
+      final url = snapshot.data;
+      if (url == null) return widget.fallback;
+      return Image.network(
+        url.toString(),
+        fit: widget.fit,
+        semanticLabel: widget.semanticLabel,
+        errorBuilder: (context, error, stack) => widget.fallback,
+      );
+    },
+  );
 }

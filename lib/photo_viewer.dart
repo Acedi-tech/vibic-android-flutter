@@ -8,14 +8,18 @@ import 'theme.dart';
 
 class PhotoViewer extends StatefulWidget {
   const PhotoViewer({
-    required this.asset,
+    this.asset,
+    this.mediaId,
+    this.loadMedia,
     required this.author,
     this.time,
     this.canForward = false,
     super.key,
-  });
+  }) : assert(asset != null || (mediaId != null && loadMedia != null));
 
-  final String asset;
+  final String? asset;
+  final String? mediaId;
+  final Future<Uri> Function(String)? loadMedia;
   final String author;
   final String? time;
   final bool canForward;
@@ -31,7 +35,13 @@ class _PhotoViewerState extends State<PhotoViewer> {
     setState(() => _saving = true);
     var feedback = 'Фото сохранено в галерею';
     try {
-      final data = await rootBundle.load(widget.asset);
+      final ByteData data;
+      if (widget.mediaId case final id?) {
+        final url = await widget.loadMedia!(id);
+        data = await NetworkAssetBundle(url).load(url.toString());
+      } else {
+        data = await rootBundle.load(widget.asset!);
+      }
       await Gal.putImageBytes(
         data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
         name: 'Vibic_${DateTime.now().millisecondsSinceEpoch}',
@@ -61,11 +71,19 @@ class _PhotoViewerState extends State<PhotoViewer> {
           children: [
             InteractiveViewer(
               maxScale: 4,
-              child: Image.asset(
-                widget.asset,
-                fit: BoxFit.contain,
-                semanticLabel: 'Фотография',
-              ),
+              child: widget.mediaId == null
+                  ? Image.asset(
+                      widget.asset!,
+                      fit: BoxFit.contain,
+                      semanticLabel: 'Фотография',
+                    )
+                  : ServerImage(
+                      id: widget.mediaId!,
+                      loadMedia: widget.loadMedia!,
+                      fit: BoxFit.contain,
+                      semanticLabel: 'Фотография',
+                      fallback: const Center(child: Icon(Icons.image_outlined)),
+                    ),
             ),
             Positioned(
               left: system.left + 12,
@@ -105,7 +123,7 @@ class _PhotoViewerState extends State<PhotoViewer> {
                   if (widget.time case final time?) ...[
                     const SizedBox(height: 4),
                     Text(
-                      'Сегодня, $time',
+                      time,
                       style: TextStyle(
                         color: colors[VibicColor.photoViewerSubtitle],
                         fontSize: 13,

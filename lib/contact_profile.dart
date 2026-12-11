@@ -3,7 +3,9 @@ import 'package:material_ui/material_ui.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 import 'demo_chats.dart';
+import 'photo_viewer.dart';
 import 'theme.dart';
+import 'vibic_api.dart';
 
 enum _ProfileTab {
   media('Медиа'),
@@ -24,6 +26,7 @@ class ContactProfileScreen extends StatefulWidget {
     required this.onContactChanged,
     required this.onMuteChanged,
     required this.onFindMessage,
+    this.loadMedia,
     super.key,
   });
 
@@ -31,9 +34,10 @@ class ContactProfileScreen extends StatefulWidget {
   final List<PreviewMessage> messages;
   final bool contactAdded;
   final bool muted;
-  final ValueChanged<bool> onContactChanged;
-  final ValueChanged<bool> onMuteChanged;
+  final ValueChanged<bool>? onContactChanged;
+  final Future<void> Function(bool) onMuteChanged;
   final ValueChanged<int> onFindMessage;
+  final Future<Uri> Function(String)? loadMedia;
 
   @override
   State<ContactProfileScreen> createState() => _ContactProfileScreenState();
@@ -43,6 +47,7 @@ class _ContactProfileScreenState extends State<ContactProfileScreen> {
   _ProfileTab _tab = _ProfileTab.media;
   late bool _contactAdded = widget.contactAdded;
   late bool _muted = widget.muted;
+  bool _savingMute = false;
 
   static const _annaPhotos = [
     'profile-photo-1.png',
@@ -67,7 +72,8 @@ class _ContactProfileScreenState extends State<ContactProfileScreen> {
     ('Команда студии', 'Сообщество · 8 участников', 'profile-vibe'),
   ];
 
-  bool get _isAnna => widget.chat.username == 'anna_petrova';
+  bool get _isAnna =>
+      widget.chat.serverId == null && widget.chat.username == 'anna_petrova';
 
   Future<void> _copy(String value, String feedback) async {
     await Clipboard.setData(ClipboardData(text: value));
@@ -83,6 +89,36 @@ class _ContactProfileScreenState extends State<ContactProfileScreen> {
       builder: (context) =>
           Dialog(child: InteractiveViewer(child: Image.asset('assets/$asset'))),
     );
+  }
+
+  void _showServerPhoto(String id, {String? time}) {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => PhotoViewer(
+          mediaId: id,
+          loadMedia: widget.loadMedia,
+          author: widget.chat.name,
+          time: time,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _toggleSound() async {
+    if (_savingMute) return;
+    final next = !_muted;
+    setState(() => _savingMute = true);
+    try {
+      await widget.onMuteChanged(next);
+      if (mounted) setState(() => _muted = next);
+    } on VibicProblem catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(error.message)));
+      }
+    } finally {
+      if (mounted) setState(() => _savingMute = false);
+    }
   }
 
   void _showQrCode(String username) {
@@ -128,6 +164,7 @@ class _ContactProfileScreenState extends State<ContactProfileScreen> {
     final chat = widget.chat;
     final colors = VibicPalette.of(context);
     final avatar = _isAnna ? 'profile-anna.png' : chat.image;
+    final avatarId = chat.avatarId;
     return ScreenFrame(
       minimum: const EdgeInsets.only(top: 40, bottom: 16),
       child: ListView(
@@ -142,8 +179,17 @@ class _ContactProfileScreenState extends State<ContactProfileScreen> {
                     children: [
                       InkWell(
                         customBorder: const CircleBorder(),
-                        onTap: avatar == null ? null : () => _showPhoto(avatar),
-                        child: ChatAvatar(chat, size: 90, image: avatar),
+                        onTap: widget.loadMedia != null && avatarId != null
+                            ? () => _showServerPhoto(avatarId)
+                            : avatar == null
+                            ? null
+                            : () => _showPhoto(avatar),
+                        child: ChatAvatar(
+                          chat,
+                          size: 90,
+                          image: avatar,
+                          loadMedia: widget.loadMedia,
+                        ),
                       ),
                       const SizedBox(height: 9),
                       Padding(
@@ -245,10 +291,7 @@ class _ContactProfileScreenState extends State<ContactProfileScreen> {
                                 size: 19,
                               )
                             : const AssetIcon('profile-bell', 19),
-                        onPressed: () {
-                          setState(() => _muted = !_muted);
-                          widget.onMuteChanged(_muted);
-                        },
+                        onPressed: _toggleSound,
                       ),
                     ),
                   ],
@@ -271,36 +314,37 @@ class _ContactProfileScreenState extends State<ContactProfileScreen> {
                   _ProfileField(value: phone, label: 'Телефон'),
                 if (chat.bio case final bio?)
                   _ProfileField(value: bio, label: 'О себе', emphasis: false),
-                InkWell(
-                  borderRadius: BorderRadius.circular(16),
-                  onTap: () {
-                    setState(() => _contactAdded = !_contactAdded);
-                    widget.onContactChanged(_contactAdded);
-                  },
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(11, 8, 18, 8),
-                    child: Row(
-                      children: [
-                        const AssetIcon('profile-contacts', 20),
-                        const SizedBox(width: 14),
-                        Expanded(
-                          child: Text(
-                            _contactAdded
-                                ? 'В контактах'
-                                : 'Добавить в контакты',
-                            style: TextStyle(
-                              fontSize: 14,
-                              color: colors[VibicColor.accent],
+                if (widget.onContactChanged case final onContactChanged?)
+                  InkWell(
+                    borderRadius: BorderRadius.circular(16),
+                    onTap: () {
+                      setState(() => _contactAdded = !_contactAdded);
+                      onContactChanged(_contactAdded);
+                    },
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(11, 8, 18, 8),
+                      child: Row(
+                        children: [
+                          const AssetIcon('profile-contacts', 20),
+                          const SizedBox(width: 14),
+                          Expanded(
+                            child: Text(
+                              _contactAdded
+                                  ? 'В контактах'
+                                  : 'Добавить в контакты',
+                              style: TextStyle(
+                                fontSize: 14,
+                                color: colors[VibicColor.accent],
+                              ),
                             ),
                           ),
-                        ),
-                        _contactAdded
-                            ? const Icon(Icons.check, size: 14)
-                            : const AssetIcon('profile-next', 14),
-                      ],
+                          _contactAdded
+                              ? const Icon(Icons.check, size: 14)
+                              : const AssetIcon('profile-next', 14),
+                        ],
+                      ),
                     ),
                   ),
-                ),
                 const SizedBox(height: 8),
                 DecoratedBox(
                   decoration: BoxDecoration(
@@ -365,10 +409,41 @@ class _ContactProfileScreenState extends State<ContactProfileScreen> {
 
   Widget _tabContent() {
     if (_tab == _ProfileTab.media) {
+      final serverPhotos = widget.messages.where(
+        (message) =>
+            message.type == MessageType.photo && message.mediaId != null,
+      );
+      if (widget.loadMedia case final loadMedia? when serverPhotos.isNotEmpty) {
+        return GridView.count(
+          crossAxisCount: 4,
+          crossAxisSpacing: 2,
+          mainAxisSpacing: 2,
+          shrinkWrap: true,
+          physics: const NeverScrollableScrollPhysics(),
+          children: [
+            for (final message in serverPhotos)
+              InkWell(
+                onTap: () =>
+                    _showServerPhoto(message.mediaId!, time: message.time),
+                child: ServerImage(
+                  id: message.mediaId!,
+                  loadMedia: loadMedia,
+                  fit: BoxFit.cover,
+                  semanticLabel: 'Фото',
+                  fallback: const ColoredBox(color: Colors.black12),
+                ),
+              ),
+          ],
+        );
+      }
       final photos = _isAnna
           ? _annaPhotos
           : widget.messages
-                .where((message) => message.type == MessageType.photo)
+                .where(
+                  (message) =>
+                      message.type == MessageType.photo &&
+                      message.mediaId == null,
+                )
                 .map((message) => message.content)
                 .toList();
       if (photos.isNotEmpty) {

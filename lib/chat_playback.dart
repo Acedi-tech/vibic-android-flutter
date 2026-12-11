@@ -10,9 +10,10 @@ import 'demo_chats.dart';
 import 'theme.dart';
 
 class ChatPlayback extends ChangeNotifier {
-  ChatPlayback({required this.onError});
+  ChatPlayback({required this.onError, this.loadMedia});
 
   final VoidCallback onError;
+  final Future<Uri> Function(String)? loadMedia;
   AudioPlayer? _audio;
   StreamSubscription<PlayerState>? _audioState;
   StreamSubscription<Duration>? _position;
@@ -44,7 +45,11 @@ class ChatPlayback extends ChangeNotifier {
 
   Future<void> toggle(PreviewMessage message) async {
     final path = message.mediaPath;
-    if (path == null || _loading || _disposed) return;
+    final id = message.mediaId;
+    if ((path == null && (id == null || loadMedia == null)) ||
+        _loading ||
+        _disposed)
+      return;
     _loading = true;
     try {
       if (!identical(active, message)) {
@@ -52,8 +57,12 @@ class ChatPlayback extends ChangeNotifier {
         await _clearVideo();
         if (_disposed) return;
         active = message;
+        final url = path == null ? await loadMedia!(id!) : null;
+        if (_disposed) return;
         if (message.type == MessageType.videoNote) {
-          final controller = VideoPlayerController.file(File(path));
+          final controller = url == null
+              ? VideoPlayerController.file(File(path!))
+              : VideoPlayerController.networkUrl(url);
           video = controller;
           await controller.initialize();
           if (_disposed) return;
@@ -62,7 +71,11 @@ class ChatPlayback extends ChangeNotifier {
           final player = _audio ??= AudioPlayer();
           _audioState ??= player.playerStateStream.listen((_) => _notify());
           _position ??= player.positionStream.listen((_) => _notify());
-          await player.setFilePath(path);
+          if (url == null) {
+            await player.setFilePath(path!);
+          } else {
+            await player.setUrl(url.toString());
+          }
         }
         if (_disposed) return;
       } else if (playing) {

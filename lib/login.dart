@@ -9,9 +9,139 @@ import 'chats.dart';
 import 'theme.dart';
 import 'vibic_api.dart';
 
-const _title = TextStyle(fontSize: 32, fontWeight: FontWeight.bold);
-const _hint = TextStyle(fontSize: 14);
+const _title = TextStyle(
+  fontSize: 32,
+  height: 39 / 32,
+  fontWeight: FontWeight.bold,
+);
+const _hint = TextStyle(fontSize: 14, height: 18 / 14);
 String _digits(String text) => text.replaceAll(RegExp(r'[^0-9]'), '');
+
+class AuthForm extends StatelessWidget {
+  const AuthForm({
+    required this.title,
+    required this.subtitle,
+    required this.fieldLabel,
+    required this.field,
+    required this.actions,
+    this.fieldGap = 44,
+    super.key,
+  });
+
+  final String title;
+  final String subtitle;
+  final String fieldLabel;
+  final Widget field;
+  final List<Widget> actions;
+  final double fieldGap;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = VibicPalette.of(context);
+    final secondary = colors[VibicColor.loginSecondary];
+    return ScreenFrame(
+      child: LayoutBuilder(
+        builder: (context, size) => ListView(
+          padding: EdgeInsets.fromLTRB(
+            24,
+            math.min(89, size.maxHeight * .12),
+            24,
+            24,
+          ),
+          children: [
+            Text(
+              title,
+              textAlign: TextAlign.center,
+              style: _title.copyWith(color: colors[VibicColor.loginTitle]),
+            ),
+            const SizedBox(height: 10),
+            Text(
+              subtitle,
+              textAlign: TextAlign.center,
+              style: TextStyle(color: secondary, fontSize: 16, height: 1.25),
+            ),
+            SizedBox(height: fieldGap),
+            Text(
+              fieldLabel,
+              style: TextStyle(
+                color: secondary,
+                fontSize: 13,
+                height: 17 / 13,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+            const SizedBox(height: 8),
+            field,
+            ...actions,
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+InputDecoration authFieldDecoration(
+  BuildContext context, {
+  String? hintText,
+  String? errorText,
+  String? prefixText,
+  TextStyle? prefixStyle,
+  double verticalPadding = 19,
+}) {
+  final colors = VibicPalette.of(context);
+  final outline = OutlineInputBorder(
+    borderRadius: BorderRadius.circular(14),
+    borderSide: BorderSide(color: colors[VibicColor.codeOutline]),
+  );
+  return InputDecoration(
+    hintText: hintText,
+    hintStyle: TextStyle(color: colors[VibicColor.loginSecondary]),
+    errorText: errorText,
+    prefixText: prefixText,
+    prefixStyle: prefixStyle,
+    floatingLabelBehavior: FloatingLabelBehavior.always,
+    filled: true,
+    fillColor: colors[VibicColor.loginSurface],
+    contentPadding: EdgeInsets.symmetric(
+      horizontal: 16,
+      vertical: verticalPadding,
+    ),
+    border: outline,
+    enabledBorder: outline,
+    focusedBorder: outline.copyWith(
+      borderSide: BorderSide(color: colors[VibicColor.loginTitle]),
+    ),
+  );
+}
+
+class AuthContinueButton extends StatelessWidget {
+  const AuthContinueButton({
+    required this.onPressed,
+    required this.label,
+    super.key,
+  });
+
+  final VoidCallback? onPressed;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = VibicPalette.of(context);
+    return FilledButton(
+      style: FilledButton.styleFrom(
+        minimumSize: const Size.fromHeight(52),
+        backgroundColor: colors[VibicColor.loginAction],
+        foregroundColor: colors[VibicColor.onLoginAction],
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+      ),
+      onPressed: onPressed,
+      child: Text(
+        label,
+        style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
+      ),
+    );
+  }
+}
 
 class _PhoneFormat extends TextInputFormatter {
   @override
@@ -121,8 +251,7 @@ class _LoginScreenState extends State<LoginScreen> {
   @override
   Widget build(BuildContext context) {
     final colors = VibicPalette.of(context);
-    final title = _title.copyWith(color: colors[VibicColor.loginTitle]);
-    final hint = _hint.copyWith(color: colors[VibicColor.secondaryText]);
+    final hint = _hint.copyWith(color: colors[VibicColor.loginSecondary]);
     const phoneStyle = TextStyle(
       fontFamily: 'Inter',
       fontSize: 20,
@@ -130,89 +259,50 @@ class _LoginScreenState extends State<LoginScreen> {
       letterSpacing: 0,
       fontVariations: [FontVariation('wght', 500)],
     );
-    return ScreenFrame(
-      child: LayoutBuilder(
-        builder: (context, size) => ListView(
-          padding: EdgeInsets.fromLTRB(
-            24,
-            math.min(89, size.maxHeight * .12),
-            24,
-            24,
-          ),
-          children: [
-            Center(child: Text('Вход в Vibic', style: title)),
-            const SizedBox(height: 8),
-            Center(
-              child: Text(
-                'Введите номер телефона',
-                style: TextStyle(
-                  color: colors[VibicColor.secondaryText],
-                  fontSize: 16,
-                ),
-              ),
-            ),
-            const SizedBox(height: 44),
-            Text('Номер телефона', style: hint),
-            const SizedBox(height: 8),
-            TextField(
-              controller: phone,
-              readOnly: sending,
-              keyboardType: TextInputType.phone,
-              textInputAction: TextInputAction.done,
-              autofillHints: const [AutofillHints.telephoneNumberNational],
-              inputFormatters: [_PhoneFormat()],
-              onSubmitted: (_) => submit(),
-              onChanged: (_) {
-                if (invalid || error != null) {
-                  setState(() {
-                    invalid = false;
-                    error = null;
-                  });
-                }
-              },
-              style: phoneStyle,
-              decoration: InputDecoration(
-                prefixText: '+7 ',
-                prefixStyle: phoneStyle,
-                floatingLabelBehavior: FloatingLabelBehavior.always,
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: 17,
-                ),
-                filled: true,
-                fillColor: colors[VibicColor.surface],
-                errorText: invalid ? 'Введите 10 цифр после +7' : error,
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(14),
-                  gapPadding: 0,
-                ),
-              ),
-            ),
-            const SizedBox(height: 12),
-            if (widget.api == null)
-              Text('Демовход без отправки SMS.', style: hint),
-            const SizedBox(height: 38),
-            FilledButton(
-              style: FilledButton.styleFrom(
-                minimumSize: const Size.fromHeight(52),
-                backgroundColor: colors[VibicColor.loginAction],
-                foregroundColor: colors[VibicColor.onLoginAction],
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(18),
-                ),
-              ),
-              onPressed: sending ? null : submit,
-              child: Text(
-                sending ? 'Отправляем код…' : 'Продолжить',
-                style: const TextStyle(
-                  fontSize: 17,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ),
-          ],
+    return AuthForm(
+      title: 'Вход в Vibic',
+      subtitle: 'Введите номер телефона',
+      fieldLabel: 'Номер телефона',
+      field: TextField(
+        controller: phone,
+        readOnly: sending,
+        keyboardType: TextInputType.phone,
+        textInputAction: TextInputAction.done,
+        autofillHints: const [AutofillHints.telephoneNumberNational],
+        inputFormatters: [_PhoneFormat()],
+        onSubmitted: (_) => submit(),
+        onChanged: (_) {
+          if (invalid || error != null) {
+            setState(() {
+              invalid = false;
+              error = null;
+            });
+          }
+        },
+        style: phoneStyle,
+        decoration: authFieldDecoration(
+          context,
+          hintText: '999 000-00-00',
+          prefixText: '+7 ',
+          prefixStyle: phoneStyle,
+          verticalPadding: 17,
+          errorText: invalid ? 'Введите 10 цифр после +7' : error,
         ),
       ),
+      actions: [
+        const SizedBox(height: 14),
+        Text(
+          widget.api == null
+              ? 'Демовход без отправки SMS.'
+              : 'Отправим код подтверждения по SMS.',
+          style: hint,
+        ),
+        const SizedBox(height: 40),
+        AuthContinueButton(
+          onPressed: sending ? null : submit,
+          label: sending ? 'Отправляем код…' : 'Продолжить',
+        ),
+      ],
     );
   }
 }
@@ -340,7 +430,7 @@ class _CodeScreenState extends State<_CodeScreen> {
   Widget build(BuildContext context) {
     final colors = VibicPalette.of(context);
     final title = _title.copyWith(color: colors[VibicColor.loginTitle]);
-    final hint = _hint.copyWith(color: colors[VibicColor.secondaryText]);
+    final hint = _hint.copyWith(color: colors[VibicColor.loginSecondary]);
     return PopScope(
       canPop: !busy,
       child: ScreenFrame(
@@ -354,12 +444,12 @@ class _CodeScreenState extends State<_CodeScreen> {
             ),
             children: [
               Center(child: Text('Введите код', style: title)),
-              const SizedBox(height: 10),
+              const SizedBox(height: 14),
               Center(
                 child: Text(
                   widget.api == null
                       ? 'Демокод для номера'
-                      : 'Код из SMS для номера',
+                      : 'SMS отправлено на номер',
                   style: hint,
                 ),
               ),
@@ -375,11 +465,20 @@ class _CodeScreenState extends State<_CodeScreen> {
               ),
               Center(
                 child: TextButton(
+                  style: TextButton.styleFrom(
+                    foregroundColor: colors[VibicColor.loginTitle],
+                    fixedSize: const Size(174, 44),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    textStyle: const TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
                   onPressed: busy ? null : () => Navigator.pop(context),
                   child: const Text('Изменить номер'),
                 ),
               ),
-              const SizedBox(height: 22),
+              const SizedBox(height: 23),
               SizedBox(
                 height: 58,
                 child: Stack(
@@ -394,20 +493,32 @@ class _CodeScreenState extends State<_CodeScreen> {
                               child: Container(
                                 alignment: Alignment.center,
                                 decoration: BoxDecoration(
-                                  color: colors[VibicColor.surface],
+                                  color: colors[VibicColor.loginSurface],
                                   borderRadius: BorderRadius.circular(12),
                                   border: Border.all(
                                     color: error != null
                                         ? colors[VibicColor.error]
                                         : i == code.text.length
-                                        ? colors[VibicColor.accent]
+                                        ? colors[VibicColor.loginTitle]
                                         : colors[VibicColor.codeOutline],
+                                    width: i == code.text.length ? 2 : 1,
                                   ),
                                 ),
-                                child: Text(
-                                  i < code.text.length ? code.text[i] : '',
-                                  style: const TextStyle(fontSize: 22),
-                                ),
+                                child:
+                                    i == code.text.length &&
+                                        !busy &&
+                                        error == null
+                                    ? Container(
+                                        width: 2,
+                                        height: 24,
+                                        color: colors[VibicColor.loginTitle],
+                                      )
+                                    : Text(
+                                        i < code.text.length
+                                            ? code.text[i]
+                                            : '',
+                                        style: const TextStyle(fontSize: 22),
+                                      ),
                               ),
                             ),
                           ],
@@ -439,22 +550,26 @@ class _CodeScreenState extends State<_CodeScreen> {
                   ],
                 ),
               ),
-              const SizedBox(height: 10),
-              Center(
-                child: Text(
-                  error ??
-                      (widget.api == null
-                          ? 'Тестовый код: 123456'
-                          : busy
-                          ? 'Проверяем код…'
-                          : ''),
-                  style: error != null
-                      ? TextStyle(color: colors[VibicColor.error])
-                      : hint,
+              const SizedBox(height: 18),
+              if (error != null || busy || widget.api == null)
+                Center(
+                  child: Text(
+                    error ??
+                        (widget.api == null
+                            ? 'Тестовый код: 123456'
+                            : busy
+                            ? 'Проверяем код…'
+                            : ''),
+                    style: error != null
+                        ? TextStyle(color: colors[VibicColor.error])
+                        : hint,
+                  ),
                 ),
-              ),
               Center(
                 child: TextButton(
+                  style: TextButton.styleFrom(
+                    disabledForegroundColor: colors[VibicColor.loginSecondary],
+                  ),
                   onPressed: remaining > 0 || busy ? null : resend,
                   child: Text(
                     remaining > 0
