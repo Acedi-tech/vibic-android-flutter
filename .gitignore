@@ -13,3 +13,13 @@ lib/firebase_options.dart
 *.jks
 *.keystore
 key.properties
+*.pfx
+*.pem
+*.key
+.env
+.env.*
+*.xcuserstate
+**/xcuserdata/
+.DS_Store
+android/hs_err_pid*.log
+android/replay_pid*.log

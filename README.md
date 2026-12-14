@@ -65,11 +65,19 @@ flutter test
 maestro test -e APP_ID=com.vibic.vibic_flutter_preview .maestro/profile_beta.yaml
 ```
 
-## Планы
+## Совместная работа над бетой
 
-- [Добавить светлую тему](https://github.com/Acedi-tech/vibic-android-flutter/issues/1)
+Windows ведёт общую ветку `mvp/closed-beta-2027-01-03`. Для проверки на Mac используйте отдельную копию. Папки с архивной сборкой и нативным клиентом оставьте без изменений.
 
-Цвета экранов и SVG-иконок берутся из `VibicPalette` в `lib/theme.dart`. Чтобы
-подключить светлую тему, задайте цвета для `VibicColor`, соберите её через
-`vibicTheme` с `Brightness.light` и передайте в `MaterialApp.lightTheme`.
-Сейчас приложение запускается с тёмной палитрой.
+```sh
+git clone --branch mvp/closed-beta-2027-01-03 https://github.com/Acedi-tech/vibic-android-flutter.git Vibic-beta
+cd Vibic-beta
+git rev-parse --short HEAD
+bash tool/macos_beta_check.sh check
+```
+
+Для запуска откройте в Xcode один тестовый симулятор iPhone. Из корня клона выполните `bash tool/macos_beta_check.sh simulator`. Для отдельной проверки компиляции под устройство выполните `bash tool/macos_beta_check.sh unsigned`. Без адреса HTTPS доступен экран входа. Эти команды не подписывают релиз и не загружают его в TestFlight.
+
+Перед следующей проверкой выполните `git status --short --branch`. В чистой общей ветке обновитесь через `git pull --ff-only` и снова запишите хеш. Если есть изменения, сначала изучите их через `git diff` и сохраните нужные правки в отдельной ветке `ios/<задача>`. Передавайте исправления через pull request в ветку MVP после согласования публикации. Не перезаписывайте локальные изменения и не отправляйте конфигурации Firebase, ключи, профили подписи или логи на GitHub.
+
+В отчёте укажите хеш, версии инструментов, результат каждого этапа и первую ошибку без персональных данных. Изменения Bundle ID, подписи и внешних сервисов согласуйте с владельцем.
