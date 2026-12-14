@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import 'chat_api.dart';
 import 'chat_creation.dart';
 import 'demo_chats.dart';
+import 'phone_contacts.dart';
 import 'theme.dart';
 import 'vibic_api.dart';
 
@@ -10,12 +11,14 @@ class NewChatScreen extends StatefulWidget {
   const NewChatScreen({
     this.api,
     this.people = const [],
+    this.phoneBook,
     this.initialQuery = '',
     super.key,
   });
 
   final ChatApi? api;
   final List<PreviewChat> people;
+  final PhoneBook? phoneBook;
   final String initialQuery;
 
   @override
@@ -50,6 +53,7 @@ class _NewChatScreenState extends State<NewChatScreen> {
   @override
   void initState() {
     super.initState();
+    widget.phoneBook?.addListener(_contactsChanged);
     if (widget.api != null && _query.isNotEmpty) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _search();
@@ -59,9 +63,12 @@ class _NewChatScreenState extends State<NewChatScreen> {
 
   @override
   void dispose() {
+    widget.phoneBook?.removeListener(_contactsChanged);
     _searchText.dispose();
     super.dispose();
   }
+
+  void _contactsChanged() => setState(() {});
 
   Future<void> _request(Future<void> Function() work) async {
     if (_busy) return;
@@ -82,7 +89,13 @@ class _NewChatScreenState extends State<NewChatScreen> {
     final api = widget.api;
     final query = _searchText.text.trim();
     if (api == null || query.isEmpty || _busy) return;
+    final phoneBook = widget.phoneBook;
     FocusScope.of(context).unfocus();
+    if (phoneBook?.search(query, limit: 1).isNotEmpty == true) return;
+    if (phoneBook != null && !query.startsWith('@') && !canSearchUsers(query)) {
+      setState(() => _searched = true);
+      return;
+    }
     await _request(() async {
       final matches = await api.search(query);
       if (!mounted) return;
@@ -90,6 +103,16 @@ class _NewChatScreenState extends State<NewChatScreen> {
         _remotePeople = matches.map(userPreview).toList();
         _searched = true;
       });
+    });
+  }
+
+  Future<void> _selectContact(PhoneContact contact) async {
+    FocusScope.of(context).unfocus();
+    final phone = await pickContactNumber(context, contact);
+    if (!mounted || phone == null) return;
+    await _request(() async {
+      final chat = await widget.api!.openByPhone(phone);
+      if (mounted) Navigator.pop(context, chat);
     });
   }
 
@@ -152,6 +175,8 @@ class _NewChatScreenState extends State<NewChatScreen> {
         (person) => !localMatches.any((match) => match.peerId == person.peerId),
       ),
     ];
+    final phoneBook = widget.phoneBook;
+    final contacts = phoneBook?.search(_query) ?? const <PhoneContact>[];
 
     return ScreenFrame(
       minimum: const EdgeInsets.only(top: 40, bottom: 24),
@@ -203,127 +228,197 @@ class _NewChatScreenState extends State<NewChatScreen> {
             ),
           ),
           Expanded(
-            child: ListView(
+            child: CustomScrollView(
               keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-              children: [
-                TextField(
-                  controller: _searchText,
-                  readOnly: _busy,
-                  onChanged: (query) => setState(() {
-                    _query = query.trim().toLowerCase();
-                    _remotePeople = const [];
-                    _searched = false;
-                    _error = null;
-                  }),
-                  onSubmitted: (_) => _search(),
-                  textInputAction: TextInputAction.search,
-                  style: TextStyle(
-                    color: colors[VibicColor.newChatText],
-                    fontSize: 14,
-                    height: 19 / 14,
-                    letterSpacing: 0,
-                  ),
-                  decoration: InputDecoration(
-                    hintText: 'Поиск людей',
-                    hintStyle: TextStyle(
-                      color: colors[VibicColor.newChatSecondaryText],
-                    ),
-                    prefixIcon: InkWell(
-                      onTap: widget.api == null || _busy ? null : _search,
-                      child: const Padding(
-                        padding: EdgeInsets.fromLTRB(13, 0, 7, 0),
-                        child: AssetIcon('new-chat-search', 19),
-                      ),
-                    ),
-                    prefixIconConstraints: const BoxConstraints(minHeight: 42),
-                    contentPadding: const EdgeInsets.fromLTRB(0, 0, 14, 0),
-                    filled: true,
-                    fillColor: colors[VibicColor.newChatSearch],
-                    isDense: true,
-                    border: OutlineInputBorder(
-                      borderSide: BorderSide.none,
-                      borderRadius: BorderRadius.circular(21),
-                    ),
-                  ),
-                  textAlignVertical: TextAlignVertical.center,
-                ),
-                const SizedBox(height: 17),
-                IntrinsicHeight(
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
+              slivers: [
+                SliverPadding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                  sliver: SliverList.list(
                     children: [
-                      Expanded(
-                        child: _CreationCard(
-                          title: 'Сообщество',
-                          icon: 'new-chat-users',
-                          arrow: 'new-chat-community-arrow',
-                          background: colors[VibicColor.communityCard],
-                          iconBackground:
-                              colors[VibicColor.communityIconBackground],
-                          accent: colors[VibicColor.communityAccent],
-                          onTap: () => _create(channel: false),
+                      TextField(
+                        controller: _searchText,
+                        readOnly: _busy,
+                        onChanged: (query) => setState(() {
+                          _query = query.trim().toLowerCase();
+                          _remotePeople = const [];
+                          _searched = false;
+                          _error = null;
+                        }),
+                        onSubmitted: (_) => _search(),
+                        textInputAction: TextInputAction.search,
+                        style: TextStyle(
+                          color: colors[VibicColor.newChatText],
+                          fontSize: 14,
+                          height: 19 / 14,
+                          letterSpacing: 0,
                         ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: _CreationCard(
-                          title: 'Вайб',
-                          icon: 'new-chat-megaphone',
-                          arrow: 'new-chat-vibe-arrow',
-                          background: colors[VibicColor.vibeCard],
-                          iconBackground: colors[VibicColor.vibeIconBackground],
-                          accent: colors[VibicColor.vibeAccent],
-                          onTap: () => _create(channel: true),
+                        decoration: InputDecoration(
+                          hintText: phoneBook == null
+                              ? 'Поиск людей'
+                              : 'Имя в контактах, ник или номер',
+                          hintStyle: TextStyle(
+                            color: colors[VibicColor.newChatSecondaryText],
+                          ),
+                          prefixIcon: InkWell(
+                            onTap: widget.api == null || _busy ? null : _search,
+                            child: const Padding(
+                              padding: EdgeInsets.fromLTRB(13, 0, 7, 0),
+                              child: AssetIcon('new-chat-search', 19),
+                            ),
+                          ),
+                          prefixIconConstraints: const BoxConstraints(
+                            minHeight: 42,
+                          ),
+                          contentPadding: const EdgeInsets.fromLTRB(
+                            0,
+                            0,
+                            14,
+                            0,
+                          ),
+                          filled: true,
+                          fillColor: colors[VibicColor.newChatSearch],
+                          isDense: true,
+                          border: OutlineInputBorder(
+                            borderSide: BorderSide.none,
+                            borderRadius: BorderRadius.circular(21),
+                          ),
                         ),
+                        textAlignVertical: TextAlignVertical.center,
                       ),
+                      if (widget.api == null || _query.isEmpty) ...[
+                        const SizedBox(height: 17),
+                        IntrinsicHeight(
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Expanded(
+                                child: _CreationCard(
+                                  title: 'Сообщество',
+                                  icon: 'new-chat-users',
+                                  arrow: 'new-chat-community-arrow',
+                                  background: colors[VibicColor.communityCard],
+                                  iconBackground:
+                                      colors[VibicColor
+                                          .communityIconBackground],
+                                  accent: colors[VibicColor.communityAccent],
+                                  onTap: () => _create(channel: false),
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: _CreationCard(
+                                  title: 'Вайб',
+                                  icon: 'new-chat-megaphone',
+                                  arrow: 'new-chat-vibe-arrow',
+                                  background: colors[VibicColor.vibeCard],
+                                  iconBackground:
+                                      colors[VibicColor.vibeIconBackground],
+                                  accent: colors[VibicColor.vibeAccent],
+                                  onTap: () => _create(channel: true),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                      if (_busy) const LinearProgressIndicator(),
+                      if (_error case final error?)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 10),
+                          child: Text(
+                            error,
+                            style: TextStyle(color: colors[VibicColor.error]),
+                          ),
+                        ),
+                      if (phoneBook != null)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 14),
+                          child: PhoneBookControls(
+                            book: phoneBook,
+                            disabled: _busy,
+                          ),
+                        ),
                     ],
                   ),
                 ),
-                const SizedBox(height: 34),
-                Padding(
-                  padding: const EdgeInsets.only(left: 2, bottom: 13),
-                  child: Text(
-                    'Люди',
-                    style: TextStyle(
-                      color: colors[VibicColor.newChatText],
-                      fontSize: 17,
-                      height: 23 / 17,
-                      fontWeight: FontWeight.w600,
+                if (contacts.isNotEmpty)
+                  SliverList.builder(
+                    itemCount: contacts.length,
+                    itemBuilder: (context, index) => PhoneContactTile(
+                      contacts[index],
+                      onTap: _busy || phoneBook!.loading
+                          ? null
+                          : () => _selectContact(contacts[index]),
                     ),
+                  )
+                else if (phoneBook != null &&
+                    phoneBook.imported &&
+                    !phoneBook.loading &&
+                    phoneBook.error == null)
+                  SliverToBoxAdapter(
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                      child: Text(
+                        _query.isEmpty
+                            ? 'Нет контактов с телефонными номерами'
+                            : 'В телефонной книге совпадений нет',
+                        style: TextStyle(
+                          color: colors[VibicColor.secondaryText],
+                          fontSize: 13,
+                        ),
+                      ),
+                    ),
+                  ),
+                SliverPadding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  sliver: SliverList.list(
+                    children: [
+                      if (matches.isNotEmpty || contacts.isEmpty) ...[
+                        const SizedBox(height: 34),
+                        Padding(
+                          padding: const EdgeInsets.only(left: 2, bottom: 13),
+                          child: Text(
+                            'Люди',
+                            style: TextStyle(
+                              color: colors[VibicColor.newChatText],
+                              fontSize: 17,
+                              height: 23 / 17,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ],
+                      if (matches.isEmpty &&
+                          contacts.isEmpty &&
+                          !_busy &&
+                          _error == null)
+                        Text(
+                          widget.api != null && !_searched
+                              ? 'Введите ник или номер телефона и нажмите «Поиск».'
+                              : 'Люди не найдены',
+                          style: TextStyle(
+                            color: colors[VibicColor.newChatSecondaryText],
+                          ),
+                        ),
+                      for (final person in matches)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 17),
+                          child: _PersonRow(
+                            person: person,
+                            status: widget.api == null
+                                ? _statusByName[person.name]!
+                                : person.online
+                                ? 'в сети'
+                                : person.username == null
+                                ? ''
+                                : '@${person.username}',
+                            loadMedia: widget.api?.mediaUrl,
+                            onTap: () => _selectPerson(person),
+                          ),
+                        ),
+                    ],
                   ),
                 ),
-                if (_busy) const LinearProgressIndicator(),
-                if (_error case final error?)
-                  Text(
-                    error,
-                    style: TextStyle(color: colors[VibicColor.error]),
-                  ),
-                if (matches.isEmpty && !_busy && _error == null)
-                  Text(
-                    widget.api != null && !_searched
-                        ? 'Введите ник или номер телефона и нажмите «Поиск».'
-                        : 'Люди не найдены',
-                    style: TextStyle(
-                      color: colors[VibicColor.newChatSecondaryText],
-                    ),
-                  ),
-                for (final person in matches)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 17),
-                    child: _PersonRow(
-                      person: person,
-                      status: widget.api == null
-                          ? _statusByName[person.name]!
-                          : person.online
-                          ? 'в сети'
-                          : person.username == null
-                          ? ''
-                          : '@${person.username}',
-                      loadMedia: widget.api?.mediaUrl,
-                      onTap: () => _selectPerson(person),
-                    ),
-                  ),
               ],
             ),
           ),

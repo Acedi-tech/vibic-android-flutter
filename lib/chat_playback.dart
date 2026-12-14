@@ -138,11 +138,13 @@ class VideoNoteBubble extends StatelessWidget {
   const VideoNoteBubble({
     required this.message,
     required this.playback,
+    this.receipt,
     super.key,
   });
 
   final PreviewMessage message;
   final ChatPlayback playback;
+  final Widget? receipt;
 
   @override
   Widget build(BuildContext context) {
@@ -213,15 +215,23 @@ class VideoNoteBubble extends StatelessWidget {
                         horizontal: 8,
                         vertical: 4,
                       ),
-                      child: Text(
-                        '${message.content} · ${message.time}',
-                        style: TextStyle(
-                          fontSize: math.min(
-                            12,
-                            MediaQuery.sizeOf(context).width / 24,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Flexible(
+                            child: Text(
+                              '${message.content} · ${message.time}',
+                              style: TextStyle(
+                                fontSize: math.min(
+                                  12,
+                                  MediaQuery.sizeOf(context).width / 24,
+                                ),
+                                color: colors[VibicColor.text],
+                              ),
+                            ),
                           ),
-                          color: colors[VibicColor.text],
-                        ),
+                          ?receipt,
+                        ],
                       ),
                     ),
                   ),

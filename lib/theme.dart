@@ -6,6 +6,11 @@ import 'demo_chats.dart';
 enum VibicColor {
   background(Color(0xff141315)),
   surface(Color(0xff222124)),
+  skeleton(Color(0xff222124)),
+  stateTitle(Color(0xfff8f5fa)),
+  stateDescription(Color(0xffb9b0c2)),
+  stateAction(Color(0xff8550d1)),
+  onStateAction(Color(0xfff8f5fa)),
   navigation(Color(0xff2a272e)),
   text(Color(0xfff9f7fa)),
   secondaryText(Color(0xffb6afbd)),
@@ -74,6 +79,57 @@ enum VibicColor {
 class VibicPalette extends ThemeExtension<VibicPalette> {
   const VibicPalette.dark() : _overrides = const {};
 
+  const VibicPalette.light()
+    : _overrides = const {
+        VibicColor.background: Color(0xfffdfbfe),
+        VibicColor.surface: Color(0xfff3ecf8),
+        VibicColor.skeleton: Color(0xffe8def1),
+        VibicColor.stateTitle: Color(0xff1f1528),
+        VibicColor.stateDescription: Color(0xff6f6180),
+        VibicColor.stateAction: Color(0xff694398),
+        VibicColor.navigation: Color(0xfff1e8f7),
+        VibicColor.text: Color(0xff1f1528),
+        VibicColor.secondaryText: Color(0xff6f6180),
+        VibicColor.mutedText: Color(0xff71657b),
+        VibicColor.accent: Color(0xff694398),
+        VibicColor.selectedFilter: Color(0xffe9daf5),
+        VibicColor.onSelected: Color(0xff4d2f70),
+        VibicColor.unreadBadge: Color(0xffe8def1),
+        VibicColor.navigationShadow: Color(0x22725888),
+        VibicColor.profileAvatar: Color(0xffe2cef5),
+        VibicColor.online: Color(0xff247259),
+        VibicColor.chatMenu: Color(0xfff1e8f7),
+        VibicColor.chatDivider: Color(0x33461e6e),
+        VibicColor.recordingWaveTray: Color(0xffeadff2),
+        VibicColor.profileTab: Color(0xffe4d4f2),
+        VibicColor.profileItemIcon: Color(0xffe9ddf4),
+        VibicColor.composer: Color(0xfff1e8f7),
+        VibicColor.attachmentButton: Color(0xffe7d8f3),
+        VibicColor.loginTitle: Color(0xff694398),
+        VibicColor.loginSurface: Color(0xfff3ecf8),
+        VibicColor.loginSecondary: Color(0xff6f6180),
+        VibicColor.codeOutline: Color(0xffb6a4c7),
+        VibicColor.error: Color(0xffa02544),
+        VibicColor.attachmentIcon: Color(0xff694398),
+        VibicColor.selectedNavigationIcon: Color(0xff694398),
+        VibicColor.backIcon: Color(0xff382746),
+        VibicColor.navigationIcon: Color(0xff73617d),
+        VibicColor.pinIcon: Color(0xff725783),
+        VibicColor.searchIcon: Color(0xff6f6180),
+        VibicColor.emojiIcon: Color(0xff6f6180),
+        VibicColor.newChatText: Color(0xff1f1528),
+        VibicColor.newChatSecondaryText: Color(0xff6f6180),
+        VibicColor.newChatSearch: Color(0xfff3ecf8),
+        VibicColor.newChatOnline: Color(0xff247259),
+        VibicColor.newChatBackIcon: Color(0xff382746),
+        VibicColor.communityCard: Color(0xfff1e4f5),
+        VibicColor.communityIconBackground: Color(0xffe6d1f1),
+        VibicColor.communityAccent: Color(0xff674283),
+        VibicColor.vibeCard: Color(0xffeae8f8),
+        VibicColor.vibeIconBackground: Color(0xffdad6f1),
+        VibicColor.vibeAccent: Color(0xff58528a),
+      };
+
   VibicPalette(Map<VibicColor, Color> overrides)
     : _overrides = Map.unmodifiable(overrides);
 
@@ -96,6 +152,24 @@ class VibicPalette extends ThemeExtension<VibicPalette> {
       for (final role in roles) role: Color.lerp(this[role], other[role], t)!,
     });
   }
+}
+
+class VibicAppearance extends InheritedWidget {
+  const VibicAppearance({
+    required this.mode,
+    required this.onChanged,
+    required super.child,
+    super.key,
+  });
+
+  final ThemeMode mode;
+  final ValueChanged<ThemeMode> onChanged;
+
+  static VibicAppearance of(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<VibicAppearance>()!;
+
+  @override
+  bool updateShouldNotify(VibicAppearance oldWidget) => mode != oldWidget.mode;
 }
 
 ThemeData vibicTheme({
@@ -147,8 +221,18 @@ class AssetIcon extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final role = _colors[name];
+    final palette = VibicPalette.of(context);
+    final accountInk =
+        name.startsWith('account-') &&
+        name != 'account-camera' &&
+        Theme.of(context).brightness == Brightness.light;
     final color =
-        tint ?? (role == null ? null : VibicPalette.of(context)[role]);
+        tint ??
+        (accountInk
+            ? palette[VibicColor.accent]
+            : role == null
+            ? null
+            : palette[role]);
     return SvgPicture.asset(
       'assets/$name.svg',
       width: size,
@@ -286,7 +370,9 @@ class _ServerImageState extends State<ServerImage> {
     future: _link,
     builder: (context, snapshot) {
       final url = snapshot.data;
-      if (url == null) return widget.fallback;
+      if (snapshot.connectionState != ConnectionState.done || url == null) {
+        return widget.fallback;
+      }
       return Image.network(
         url.toString(),
         fit: widget.fit,

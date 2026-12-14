@@ -94,7 +94,11 @@ class _SessionHomeState extends State<SessionHome> {
     if (user['first_name'] == null) {
       return _NameScreen(api: widget.api, onSaved: _signedIn);
     }
-    return ChatsScreen(api: widget.api, user: user);
+    return ChatsScreen(
+      api: widget.api,
+      user: user,
+      onProfileChanged: _signedIn,
+    );
   }
 }
 

@@ -16,6 +16,8 @@ class PreviewChat {
     required this.time,
     this.type = ChatType.personal,
     this.isChannel = false,
+    this.isGuest = false,
+    this.restriction,
     this.image,
     this.initials,
     this.avatarColor = const Color(0xff4755a0),
@@ -31,7 +33,10 @@ class PreviewChat {
     this.peerId,
     this.avatarId,
     this.lastSeen,
+    this.lastReadSeq,
     this.readByOthers = 0,
+    this.lastEventSeq,
+    this.clearedSeq = 0,
     this.muted = false,
     this.canSend = true,
   });
@@ -41,6 +46,8 @@ class PreviewChat {
   final String time;
   final ChatType type;
   final bool isChannel;
+  final bool isGuest;
+  final String? restriction;
   final String? image;
   final String? initials;
   final Color avatarColor;
@@ -56,7 +63,10 @@ class PreviewChat {
   final String? peerId;
   final String? avatarId;
   final DateTime? lastSeen;
+  final int? lastReadSeq;
   final int readByOthers;
+  final int? lastEventSeq;
+  final int clearedSeq;
   final bool muted;
   final bool canSend;
 }
@@ -75,6 +85,7 @@ class PreviewMessage {
     this.waveform = const [],
     this.serverId,
     this.serverSeq,
+    this.serverEventSeq,
     this.createdAt,
     this.mediaId,
     this.duration,
@@ -92,6 +103,7 @@ class PreviewMessage {
   final List<double> waveform;
   final String? serverId;
   final int? serverSeq;
+  final int? serverEventSeq;
   final DateTime? createdAt;
   final String? mediaId;
   final Duration? duration;

@@ -1,26 +1,140 @@
+import 'dart:async';
+
+import 'chat_realtime.dart';
+import 'history_cache.dart';
 import 'demo_chats.dart';
+import 'phone_numbers.dart';
+import 'sanction.dart';
 import 'vibic_api.dart';
 
+final _usernamePrefix = RegExp(r'^[A-Za-z_][A-Za-z0-9_]{2,31}$');
+
+bool canSearchUsers(String query) =>
+    normalizePhoneNumber(query) != null ||
+    _usernamePrefix.hasMatch(
+      query.startsWith('@') ? query.substring(1) : query,
+    );
+
 class MessagePage {
-  const MessagePage(this.messages, {required this.hasOlder});
+  const MessagePage(
+    this.messages, {
+    required this.hasOlder,
+    required this.hasNewer,
+  });
 
   final List<PreviewMessage> messages;
   final bool hasOlder;
+  final bool hasNewer;
+}
+
+class ChatMessageChange {
+  const ChatMessageChange(this.id, this.eventSeq, this.message);
+
+  final String id;
+  final int eventSeq;
+  final PreviewMessage? message;
 }
 
 class ChatApi {
-  ChatApi(this.api);
+  ChatApi(this.api) : realtime = api.hasRealtime ? ChatRealtime(api) : null;
 
   final VibicApi api;
-  final _mediaLinks = <String, ({Uri url, DateTime expiresAt})>{};
-  final _mediaRequests = <String, Future<Uri>>{};
+  final ChatRealtime? realtime;
+  HistoryCache? get local =>
+      api.activeSession == null ? null : api.historyCache;
+  final _checkingMembership = <String>{};
+  final _accessRevision = <String, int>{};
+
+  void observe(RealtimeFrame frame) {
+    if (frame.type == 'chat.removed' ||
+        frame.type == 'message.deleted' ||
+        (frame.type == 'chat.updated' &&
+            frame.payload['cleared_seq'] is int &&
+            frame.payload['cleared_seq'] > 0)) {
+      _mediaRevision++;
+    }
+    final cache = local;
+    final id = frame.chatId;
+    if (cache == null || id == null) return;
+    if (frame.type == 'chat.removed' &&
+        const {
+          'self_left',
+          'removed_by_admin',
+          'chat_deleted',
+          'channel_banned',
+        }.contains(frame.payload['reason'])) {
+      _accessRevision[id] = (_accessRevision[id] ?? 0) + 1;
+      unawaited(cache.revoke(id));
+    } else if (frame.type == 'chat.updated') {
+      final cleared = frame.payload['cleared_seq'];
+      if (cleared is int && cleared > 0)
+        unawaited(cache.advance(id, cleared: cleared));
+    } else if (const {
+      'message.new',
+      'message.edited',
+      'message.deleted',
+    }.contains(frame.type)) {
+      final seq = frame.message?['event_seq'] ?? frame.payload['event_seq'];
+      if (seq is int && seq > 0) unawaited(cache.advance(id, event: seq));
+    }
+  }
+
+  // Run only after both chat types and all cursor pages were accepted.
+  Future<void> reconcileCache(List<PreviewChat> chats) async {
+    final cache = local;
+    if (cache == null) return;
+    final session = api.activeSession;
+    final missing = cache.savedIds;
+    for (final chat in chats) {
+      final id = chat.serverId;
+      if (id == null) continue;
+      missing.remove(id);
+      if (_checkingMembership.contains(id))
+        _accessRevision[id] = (_accessRevision[id] ?? 0) + 1;
+      unawaited(cache.confirm(chat));
+    }
+    for (final id in missing) {
+      cache.suspend(id);
+    }
+    for (final id in missing) {
+      if (api.activeSession != session) return;
+      if (!_checkingMembership.add(id)) continue;
+      final revision = _accessRevision[id];
+      try {
+        final current = await getChat(id);
+        if (api.activeSession == session && revision == _accessRevision[id])
+          await cache.confirm(current);
+      } on VibicProblem catch (e) {
+        if (e.status == 404 &&
+            api.activeSession == session &&
+            revision == _accessRevision[id])
+          await cache.revoke(id);
+      } finally {
+        _checkingMembership.remove(id);
+      }
+    }
+  }
+
+  int _mediaRevision = 0;
+  final _mediaRequests = <(String, int, int), Future<Uri>>{};
 
   Future<List<PreviewChat>> list() async {
     final lists = await Future.wait([_list(), _list(channels: true)]);
-    final items = {
-      for (final item in lists.expand((list) => list)) item['id']: item,
-    }.values.toList()..sort((a, b) => _activity(b).compareTo(_activity(a)));
-    return items.map(_chat).toList();
+    return _decodeChatData(() {
+      final items = {
+        for (final item in lists.expand((list) => list)) item['id']: item,
+      }.values.toList()..sort((a, b) => _activity(b).compareTo(_activity(a)));
+      return items.map(_chat).toList();
+    });
+  }
+
+  // Keep malformed payloads out of UI state, including nested field casts.
+  T _decodeChatData<T>(T Function() parse) {
+    try {
+      return parse();
+    } on TypeError {
+      throw const VibicProblem('Сервер вернул неверные данные чата.');
+    }
   }
 
   Future<List<VibicJson>> _list({bool channels = false}) async {
@@ -36,68 +150,178 @@ class ChatApi {
           if (cursor != null) 'cursor': cursor,
         },
       );
-      items.addAll((json['items'] as List).cast<VibicJson>());
-      cursor = json['next_cursor'] as String?;
-    } while (cursor != null && seenCursors.add(cursor));
+      cursor = _decodeChatData(() {
+        items.addAll((json['items'] as List).cast<VibicJson>());
+        return json['next_cursor'] as String?;
+      });
+      if (cursor != null && !seenCursors.add(cursor)) {
+        throw const VibicProblem('Не удалось загрузить список чатов целиком.');
+      }
+    } while (cursor != null);
     return items;
   }
 
   Future<MessagePage> history(
     String chatId, {
     int? before,
+    int? after,
+    int? around,
     int readByOthers = 0,
   }) async {
+    if ([before, after, around].whereType<int>().length > 1) {
+      throw ArgumentError('Only one history cursor is allowed.');
+    }
     final json = await api.authorized(
       'GET',
       '/chats/$chatId/messages',
-      query: {if (before != null) 'before_seq': '$before'},
+      query: {
+        if (before != null) 'before_seq': '$before',
+        if (after != null) 'after_seq': '$after',
+        if (around != null) 'around_seq': '$around',
+      },
     );
-    return MessagePage(
-      (json['items'] as List)
-          .cast<VibicJson>()
-          .map((message) => _message(message, readByOthers: readByOthers))
-          .toList(),
-      hasOlder: json['has_more_before'] == true,
+    return _decodeChatData(() {
+      final messages = <PreviewMessage>[];
+      final ids = <String>{};
+      var previous = after ?? 0;
+      for (final item in (json['items'] as List).cast<VibicJson>()) {
+        final seq = item['seq'] as int;
+        final id = item['id'] as String;
+        if ((item.containsKey('chat_id') && item['chat_id'] != chatId) ||
+            id.isEmpty ||
+            !ids.add(id) ||
+            seq <= previous ||
+            (before != null && seq >= before)) {
+          throw const VibicProblem('Сервер вернул неверную историю чата.');
+        }
+        previous = seq;
+        messages.add(_message(item, readByOthers: readByOthers));
+      }
+      return MessagePage(
+        messages,
+        hasOlder: json['has_more_before'] as bool? ?? false,
+        hasNewer: json['has_more_after'] as bool? ?? false,
+      );
+    });
+  }
+
+  Future<void> markRead(String chatId, int seq) async {
+    if (seq <= 0) throw ArgumentError.value(seq, 'seq');
+    await api.authorized('POST', '/chats/$chatId/read', body: {'seq': seq});
+  }
+
+  ChatMessageChange? messageChange(
+    RealtimeFrame frame, {
+    required int readByOthers,
+  }) {
+    switch (frame.type) {
+      case 'message.new':
+      case 'message.edited':
+        final message = frame.message;
+        if (message == null ||
+            message['id'] is! String ||
+            message['seq'] is! int ||
+            message['event_seq'] is! int) {
+          return null;
+        }
+        try {
+          return ChatMessageChange(
+            message['id'] as String,
+            message['event_seq'] as int,
+            _message(message, readByOthers: readByOthers),
+          );
+        } on TypeError {
+          // Ignore invalid frames without advancing the event cursor.
+          return null;
+        }
+      case 'message.deleted':
+        final payload = frame.payload;
+        if (payload case {
+          'message_id': final String id,
+          'event_seq': final int seq,
+        }) {
+          return ChatMessageChange(id, seq, null);
+        }
+        return null;
+      default:
+        return null;
+    }
+  }
+
+  Future<({List<ChatMessageChange> items, bool hasMore})> changes(
+    String chatId, {
+    required int since,
+    required int readByOthers,
+  }) async {
+    final json = await api.authorized(
+      'GET',
+      '/chats/$chatId/changes',
+      query: {'since': '$since'},
     );
+    return _decodeChatData(() {
+      // Validate the entire page before the view can apply it or advance since.
+      const invalid = VibicProblem('Сервер вернул неверную историю чата.');
+      final changes = <ChatMessageChange>[];
+      for (final item in (json['items'] as List).cast<VibicJson>()) {
+        final id = item['message_id'] as String;
+        final event = item['event_seq'] as int;
+        final deleted = item['deleted'] as bool;
+        final message = item['message'] as VibicJson?;
+        if (!item.containsKey('message') || deleted != (message == null)) {
+          throw invalid;
+        }
+        if (message != null &&
+            (message['id'] != id ||
+                message['chat_id'] != chatId ||
+                message['event_seq'] != event)) {
+          throw invalid;
+        }
+        changes.add(
+          ChatMessageChange(
+            id,
+            event,
+            message == null
+                ? null
+                : _message(message, readByOthers: readByOthers),
+          ),
+        );
+      }
+      return (items: changes, hasMore: json['has_more'] as bool);
+    });
   }
 
   Future<PreviewMessage> send(
     String chatId,
     String requestId,
     VibicJson message,
-  ) async => _message(
-    await api.authorized(
+  ) async {
+    if (message.containsKey('client_message_id')) {
+      throw ArgumentError('Use the request ID parameter');
+    }
+    final json = await api.authorized(
       'POST',
       '/chats/$chatId/messages',
       body: {'client_message_id': requestId, ...message},
-    ),
-  );
+    );
+    return _decodeChatData(() {
+      if ((json.containsKey('chat_id') && json['chat_id'] != chatId) ||
+          (json['id'] as String).isEmpty ||
+          (json['seq'] as int) <= 0) {
+        throw const VibicProblem(
+          'Сервер вернул неверное подтверждение сообщения.',
+        );
+      }
+      return _message(json);
+    });
+  }
 
   Future<List<VibicJson>> search(String query) async {
-    final phone = query.replaceAll(RegExp(r'[\s()-]'), '');
-    if (RegExp(r'^\+?\d{10,15}$').hasMatch(phone)) {
-      final normalized = switch (phone) {
-        final value when value.length == 10 => '+7$value',
-        final value when value.length == 11 && value.startsWith('8') =>
-          '+7${value.substring(1)}',
-        final value when value.startsWith('+') => value,
-        _ => '+$phone',
-      };
-      try {
-        return [
-          await api.authorized(
-            'POST',
-            '/users/lookup',
-            body: {'phone': normalized},
-          ),
-        ];
-      } on VibicProblem catch (error) {
-        if (error.status == 404) return [];
-        rethrow;
-      }
+    if (normalizePhoneNumber(query) case final phone?) {
+      final user = await _lookupPhone(phone);
+      return user == null ? [] : [user];
     }
     final username = query.startsWith('@') ? query.substring(1) : query;
-    if (!RegExp(r'^[A-Za-z_][A-Za-z0-9_]{2,31}$').hasMatch(username)) {
+    if (!_usernamePrefix.hasMatch(username)) {
       throw const VibicProblem(
         'Введите номер телефона или начало ника от трёх символов.',
       );
@@ -110,9 +334,112 @@ class ChatApi {
     return (json['items'] as List).cast<VibicJson>();
   }
 
+  Future<VibicJson?> _lookupPhone(String phone) async {
+    try {
+      return await api.authorized(
+        'POST',
+        '/users/lookup',
+        body: {'phone': phone},
+      );
+    } on VibicProblem catch (error) {
+      if (error.status == 404) return null;
+      rethrow;
+    }
+  }
+
+  Future<PreviewChat> openByPhone(String phone) async {
+    final user = await _lookupPhone(phone);
+    if (user == null) {
+      throw const VibicProblem('Пользователь Vibic по этому номеру не найден.');
+    }
+    return openPrivate(user['id'] as String);
+  }
+
   Future<PreviewChat> openPrivate(String userId) async => _chat(
     await api.authorized('POST', '/chats/private', body: {'user_id': userId}),
   );
+
+  Future<List<PreviewChat>> searchChannels(String query) async {
+    final value = query.trim();
+    final size = value.runes.length;
+    if (size < 3 || size > 64) {
+      throw const VibicProblem('Введите от 3 до 64 символов.');
+    }
+    final data = await api.authorized(
+      'GET',
+      '/channels/search',
+      query: {'q': value},
+    );
+    const invalid = VibicProblem('Сервер вернул неверные данные вайбов.');
+    final rows = data['items'];
+    if (rows is! List || rows.length > 20 || data['next_cursor'] != null)
+      throw invalid;
+    final seen = <String>{};
+    final items = <PreviewChat>[];
+    for (final row in rows) {
+      if (row is! VibicJson || row['type'] != 'channel') throw invalid;
+      final id = row['id'], name = row['name'], username = row['username'];
+      final count = row['subscriber_count'], avatar = row['avatar'];
+      if (id is! String ||
+          !validResourceId(id) ||
+          !seen.add(id) ||
+          name is! String ||
+          name.trim().isEmpty ||
+          username is! String ||
+          username.trim().isEmpty ||
+          count is! int ||
+          count < 0 ||
+          row['is_subscribed'] is! bool ||
+          (avatar != null && (avatar is! VibicJson || avatar['id'] is! String)))
+        throw invalid;
+      // The search response cannot grant posting rights. Resolve the full chat first.
+      items.add(
+        PreviewChat(
+          name: name,
+          preview: '@$username',
+          time: '',
+          serverId: id,
+          username: username,
+          initials: chatInitials(name),
+          avatarId: avatar?['id'] as String?,
+          type: ChatType.community,
+          isChannel: true,
+          isGuest: row['is_subscribed'] == false,
+          canSend: false,
+        ),
+      );
+    }
+    return items;
+  }
+
+  Future<PreviewChat> openChannel(String id) async {
+    final chat = await getChat(id);
+    if (!chat.isChannel) throw const VibicProblem('Не удалось открыть вайб.');
+    return chat;
+  }
+
+  Future<PreviewChat> resolveNotification(String chatId) => getChat(chatId);
+
+  Future<PreviewChat> getChat(String chatId) async {
+    final json = await api.authorized(
+      'GET',
+      '/chats/${Uri.encodeComponent(chatId)}',
+    );
+    if (json['id'] != chatId) {
+      throw const VibicProblem('Не удалось открыть чат.');
+    }
+    if (json['type'] == 'channel' &&
+        (!json.containsKey('my_role') ||
+            !const {
+              null,
+              'subscriber',
+              'admin',
+              'owner',
+            }.contains(json['my_role']))) {
+      throw const VibicProblem('Не удалось проверить права в вайбе.');
+    }
+    return _decodeChatData(() => _chat(json));
+  }
 
   Future<({PreviewChat chat, int skipped})> createGroup({
     required String name,
@@ -156,33 +483,33 @@ class ChatApi {
     await api.authorized(muted ? 'PUT' : 'DELETE', '/chats/$chatId/mute');
   }
 
-  Future<Uri> mediaUrl(String id) {
-    final cached = _mediaLinks[id];
-    if (cached != null && cached.expiresAt.isAfter(DateTime.now())) {
-      return Future.value(cached.url);
-    }
-    return _mediaRequests.putIfAbsent(id, () async {
+  // Coalesce concurrent lookups only. A later open must check current rights.
+  Future<Uri> mediaUrl(String id) async {
+    const invalid = VibicProblem('Сервер вернул неверную ссылку на медиа.');
+    if (!validResourceId(id)) throw invalid;
+    final key = (id, api.sessionGeneration, _mediaRevision);
+    return _mediaRequests.putIfAbsent(key, () async {
       try {
-        final json = await api.authorized(
-          'GET',
-          '/media/${Uri.encodeComponent(id)}/url',
-        );
-        final url = Uri.tryParse(json['url'] as String? ?? '');
-        if (url == null || url.scheme != 'https' || url.host.isEmpty) {
-          throw const VibicProblem('Сервер вернул неверную ссылку на медиа.');
-        }
-        final expiresAt = DateTime.tryParse(
-          json['expires_at'] as String? ?? '',
-        );
-        if (expiresAt != null) {
-          _mediaLinks[id] = (
-            url: url,
-            expiresAt: expiresAt.subtract(const Duration(seconds: 10)),
+        for (var attempt = 0; attempt < 2; attempt++) {
+          final json = await api.authorized(
+            'GET',
+            '/media/${Uri.encodeComponent(id)}/url',
           );
+          if (key.$2 != api.sessionGeneration || key.$3 != _mediaRevision) {
+            throw const VibicProblem(
+              'Доступ к файлу изменился. Откройте его ещё раз.',
+            );
+          }
+          final link = mediaEndpoint(json['url']);
+          final raw = json['expires_at'];
+          final until = raw is String ? DateTime.tryParse(raw) : null;
+          if (link == null || until == null) throw invalid;
+          if (until.isAfter(DateTime.now().add(const Duration(seconds: 2))))
+            return link;
         }
-        return url;
+        throw const VibicProblem('Срок действия ссылки на файл истёк.');
       } finally {
-        _mediaRequests.remove(id);
+        _mediaRequests.remove(key);
       }
     });
   }
@@ -255,6 +582,10 @@ PreviewChat _chat(VibicJson json) {
     time: _time(last?['created_at']),
     type: type == 'private' ? ChatType.personal : ChatType.community,
     isChannel: type == 'channel',
+    isGuest:
+        type == 'channel' &&
+        json.containsKey('my_role') &&
+        json['my_role'] == null,
     unread: json['unread_count'] as int? ?? 0,
     initials: chatInitials(name),
     online: presence?['online'] == true || presence?['status'] == 'online',
@@ -267,12 +598,22 @@ PreviewChat _chat(VibicJson json) {
     peerId: peer?['id'] as String?,
     avatarId:
         ((peer?['avatar'] ?? json['avatar']) as VibicJson?)?['id'] as String?,
+    lastReadSeq: json['last_read_seq'] as int?,
     readByOthers: json['read_by_others_seq'] as int? ?? 0,
+    lastEventSeq: json['last_event_seq'] as int?,
+    clearedSeq: json['cleared_seq'] as int? ?? 0,
     muted: json['muted'] == true,
+    restriction: json['sanction'] == null
+        ? null
+        : Sanction.parse(json['sanction'])?.message ?? 'Публикации ограничены.',
     canSend:
-        type != 'channel' ||
-        json['my_role'] == 'owner' ||
-        json['my_role'] == 'admin',
+        json['sanction'] == null &&
+        switch (type) {
+          'private' => peer?['is_service'] != true && peer?['deleted'] != true,
+          'channel' => json['my_role'] == 'owner' || json['my_role'] == 'admin',
+          'group' => true,
+          _ => false,
+        },
   );
 }
 
@@ -330,6 +671,7 @@ PreviewMessage _message(VibicJson json, {int readByOthers = 0}) {
         ?.toLocal(),
     serverId: json['id'] as String,
     serverSeq: seq,
+    serverEventSeq: json['event_seq'] as int?,
     mediaId: type == MessageType.text ? null : media?['id'] as String?,
     duration: duration == null ? null : Duration(milliseconds: duration),
     waveform: (media?['waveform'] as List? ?? const [])

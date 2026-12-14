@@ -7,6 +7,7 @@ import android.view.WindowInsets
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
+import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
     private var keyboardEvents: EventChannel.EventSink? = null
@@ -14,6 +15,16 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "vibic/push")
+            .setMethodCallHandler { call, result ->
+                if (call.method == "hasGoogleServices") {
+                    result.success(runCatching {
+                        packageManager.getApplicationInfo("com.google.android.gms", 0).enabled
+                    }.getOrDefault(false))
+                } else {
+                    result.notImplemented()
+                }
+            }
         EventChannel(flutterEngine.dartExecutor.binaryMessenger, "vibic/keyboard_target")
             .setStreamHandler(object : EventChannel.StreamHandler {
                 override fun onListen(arguments: Any?, events: EventChannel.EventSink) {

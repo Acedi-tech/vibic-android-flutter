@@ -2,3 +2,14 @@
 .flutter-plugins-dependencies
 build/
 *.iml
+
+# Local Firebase app configuration and signing material
+google-services.json
+GoogleService-Info.plist
+lib/firebase_options.dart
+*.p8
+*.p12
+*.mobileprovision
+*.jks
+*.keystore
+key.properties

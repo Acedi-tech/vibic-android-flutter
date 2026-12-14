@@ -1,0 +1,20 @@
+# T10, guest. Use a known public, unsubscribed test channel with a recent text post.
+# CHANNEL_QUERY is an ASCII username without @. Use unique plain text for POST_TEXT.
+appId: ${APP_ID}
+---
+- launchApp:
+    clearState: false
+- tapOn: "Вайбы"
+- tapOn: ".*Поиск каналов.*"
+- inputText: "${CHANNEL_QUERY}"
+- hideKeyboard
+- extendedWaitUntil:
+    visible: ".*@${CHANNEL_QUERY}.*"
+    timeout: 18000
+- tapOn: ".*@${CHANNEL_QUERY}.*"
+- extendedWaitUntil:
+    visible: ".*${POST_TEXT}.*"
+    timeout: 25000
+- assertNotVisible: "^Сообщение$"
+- tapOn: "Назад"
+- tapOn: "Чаты"

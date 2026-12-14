@@ -1,7 +1,11 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'history_cache.dart';
 import 'keyboard_target.dart';
 import 'login.dart';
 import 'session_home.dart';
@@ -17,21 +21,74 @@ Future<void> main() async {
         .receiveBroadcastStream()
         .cast<int>();
   }
-  runApp(VibicApp(keyboardTargets: keyboardTargets, api: VibicApi()));
+  runApp(
+    VibicApp(
+      keyboardTargets: keyboardTargets,
+      api: VibicApi(historyCache: HistoryCache()),
+    ),
+  );
 }
 
-class VibicApp extends StatelessWidget {
+class VibicApp extends StatefulWidget {
   const VibicApp({this.keyboardTargets, this.api, super.key});
 
   final Stream<int>? keyboardTargets;
   final VibicApi? api;
 
   @override
+  State<VibicApp> createState() => _VibicAppState();
+}
+
+class _VibicAppState extends State<VibicApp> {
+  static const _storage = FlutterSecureStorage();
+  static const _themeKey = 'vibic.appearance';
+  ThemeMode _mode = ThemeMode.dark;
+  bool _changed = false;
+  Future<void> _appearanceWrite = Future.value();
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.api != null) unawaited(_restoreAppearance());
+  }
+
+  Future<void> _restoreAppearance() async {
+    try {
+      final stored = await _storage.read(key: _themeKey);
+      if (mounted && !_changed && stored == ThemeMode.light.name) {
+        setState(() => _mode = ThemeMode.light);
+      }
+    } on PlatformException {
+      // The app can still use its default theme.
+    }
+  }
+
+  void _changeAppearance(ThemeMode mode) {
+    setState(() {
+      _changed = true;
+      _mode = mode;
+    });
+    // Rapid taps must persist in the same order as the visible selection.
+    _appearanceWrite = _appearanceWrite.then((_) async {
+      try {
+        await _storage.write(key: _themeKey, value: mode.name);
+      } on PlatformException {
+        // Keep the chosen theme for this app session.
+      }
+    });
+  }
+
+  @override
   Widget build(BuildContext context) {
     return MaterialApp(
       title: 'Vibic',
       debugShowCheckedModeBanner: false,
+      themeMode: _mode,
       theme: vibicTheme(
+        brightness: Brightness.light,
+        palette: const VibicPalette.light(),
+      ),
+      darkTheme: vibicTheme(
         brightness: Brightness.dark,
         palette: const VibicPalette.dark(),
       ),
@@ -53,14 +110,21 @@ class VibicApp extends StatelessWidget {
             child: child!,
           ),
         );
-        if (keyboardTargets == null) return app;
-        return StreamBuilder<int>(
-          stream: keyboardTargets,
-          builder: (context, snapshot) =>
-              KeyboardTarget(pixels: snapshot.data, child: app),
+        return VibicAppearance(
+          mode: _mode,
+          onChanged: _changeAppearance,
+          child: widget.keyboardTargets == null
+              ? app
+              : StreamBuilder<int>(
+                  stream: widget.keyboardTargets,
+                  builder: (context, snapshot) =>
+                      KeyboardTarget(pixels: snapshot.data, child: app),
+                ),
         );
       },
-      home: api == null ? const LoginScreen() : SessionHome(api: api!),
+      home: widget.api == null
+          ? const LoginScreen()
+          : SessionHome(api: widget.api!),
     );
   }
 }

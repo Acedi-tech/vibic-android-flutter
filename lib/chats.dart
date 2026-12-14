@@ -1,10 +1,19 @@
+import 'dart:async';
+import 'dart:math' as math;
+
 import 'package:material_ui/material_ui.dart';
 import 'package:uuid/uuid.dart';
 
+import 'account_profile.dart';
 import 'chat_api.dart';
+import 'chat_realtime.dart';
+import 'chat_list_state.dart';
 import 'conversation.dart';
 import 'demo_chats.dart';
+import 'firebase_push_device.dart';
 import 'new_chat.dart';
+import 'phone_contacts.dart';
+import 'push_session.dart';
 import 'theme.dart';
 import 'vibic_api.dart';
 
@@ -18,11 +27,14 @@ enum ChatFilter {
   final double width;
 }
 
+enum _HomeTab { chats, vibes, profile }
+
 class ChatsScreen extends StatefulWidget {
-  const ChatsScreen({this.api, this.user, super.key});
+  const ChatsScreen({this.api, this.user, this.onProfileChanged, super.key});
 
   final VibicApi? api;
   final VibicJson? user;
+  final ValueChanged<VibicJson>? onProfileChanged;
 
   @override
   State<ChatsScreen> createState() => _ChatsScreenState();
@@ -30,14 +42,31 @@ class ChatsScreen extends StatefulWidget {
 
 class _ChatsScreenState extends State<ChatsScreen> {
   ChatFilter _filter = ChatFilter.all;
-  bool _showVibes = false;
+  _HomeTab _tab = _HomeTab.chats;
+  bool get _showVibes => _tab == _HomeTab.vibes;
   final _search = TextEditingController();
   String _query = '';
+  Timer? _channelDebounce;
+  int _channelRequest = 0;
+  bool _findingChannels = false;
+  bool _openingChannel = false;
+  VibicProblem? _channelError;
+  List<PreviewChat> _channels = const [];
+  bool get _publicSearch =>
+      _showVibes && _server != null && _query.runes.length >= 3;
   late final _server = widget.api == null ? null : ChatApi(widget.api!);
+  late final _phoneBook = _server == null ? null : PhoneBook();
+  bool _openingContact = false;
   late List<PreviewChat> _chats = _server == null ? [...demoChats] : [];
   bool _loadingChats = false;
-  String? _loadError;
-  bool _signingOut = false;
+  bool _reloadAfterRequest = false;
+  int _membershipRevision = 0;
+  AppLifecycleListener? _socketLifecycle;
+  StreamSubscription<RealtimeNotice>? _chatEvents;
+  PushSession? _push;
+  int _notificationRequest = 0;
+  Timer? _chatRefresh;
+  VibicProblem? _loadError;
   final _pins = <PreviewChat, List<int>>{};
   final _sent = <PreviewChat, List<PreviewMessage>>{};
   final _contacts = <PreviewChat, PreviewContactPreferences>{};
@@ -45,20 +74,181 @@ class _ChatsScreenState extends State<ChatsScreen> {
   @override
   void initState() {
     super.initState();
-    if (_server != null) _loadChats();
+    if (_server case final server?) {
+      if (server.realtime case final realtime?) {
+        _chatEvents = realtime.events.listen(_onRealtime);
+        realtime.start();
+      }
+      final phoneBook = _phoneBook!;
+      phoneBook.addListener(_onContactsChanged);
+      if (server.api.secureTransport) {
+        _push = PushSession(
+          server.api,
+          FirebasePushDevice(),
+          onOpen: _openNotification,
+          onSync: () {
+            if (server.realtime != null) {
+              server.realtime!.refreshFromPush();
+            } else {
+              _scheduleChatRefresh();
+            }
+          },
+        );
+        unawaited(_push!.start());
+      }
+      _socketLifecycle = AppLifecycleListener(
+        onResume: () {
+          server.realtime?.start();
+          unawaited(_push?.refresh());
+          unawaited(phoneBook.refresh());
+        },
+        onHide: server.realtime?.stop,
+        onPause: server.realtime?.stop,
+        onDetach: server.realtime?.stop,
+      );
+      unawaited(phoneBook.refresh());
+      _loadChats();
+    }
   }
 
   @override
   void dispose() {
+    _push?.dispose();
+    _chatRefresh?.cancel();
+    unawaited(_chatEvents?.cancel());
+    _socketLifecycle?.dispose();
+    _server?.realtime?.dispose();
+    _phoneBook?.dispose();
+    _channelDebounce?.cancel();
     _search.dispose();
     super.dispose();
   }
 
-  void _selectVibes(bool value) {
+  void _onContactsChanged() {
+    if (_tab == _HomeTab.chats && _query.isNotEmpty) setState(() {});
+  }
+
+  void _onRealtime(RealtimeNotice notice) {
+    if (notice is RealtimeFrame) _server?.observe(notice);
+    if (notice is RealtimeFrame &&
+        (notice.type == 'chat.removed' ||
+            (notice.type == 'chat.updated' &&
+                notice.payload.containsKey('my_role')))) {
+      _membershipRevision++;
+    }
+    final reload = switch (notice) {
+      RefreshedChats() => false,
+      RealtimeSync(:final refreshChats) => refreshChats,
+      RealtimeFrame(:final type) => switch (type) {
+        'read' ||
+        'message.new' ||
+        'message.edited' ||
+        'message.deleted' ||
+        'chat.updated' ||
+        'chat.removed' => true,
+        _ => false,
+      },
+    };
+    if (reload) _scheduleChatRefresh();
+  }
+
+  void _scheduleChatRefresh() {
+    _chatRefresh ??= Timer(const Duration(milliseconds: 400), () {
+      _chatRefresh = null;
+      if (_loadingChats) {
+        _reloadAfterRequest = true;
+      } else {
+        unawaited(_loadChats());
+      }
+    });
+  }
+
+  void _resetChannels() {
+    _channelDebounce?.cancel();
+    _channelRequest++;
+    _openingChannel = false;
+    _findingChannels = false;
+    _channelError = null;
+    _channels = const [];
+  }
+
+  void _onQuery(String value) {
+    final trimmed = value.trim();
+    if (_query == trimmed.toLowerCase()) return;
+    setState(() {
+      _resetChannels();
+      _query = trimmed.toLowerCase();
+      if (_publicSearch) {
+        _findingChannels = true;
+        _channelDebounce = Timer(
+          const Duration(milliseconds: 350),
+          _findChannels,
+        );
+      }
+    });
+  }
+
+  Future<void> _findChannels() async {
+    if (!mounted || !_publicSearch) return;
+    _channelDebounce?.cancel();
+    final request = ++_channelRequest;
+    setState(() {
+      _channelError = null;
+      _openingChannel = false;
+      _findingChannels = true;
+    });
+    try {
+      final result = await _server!.searchChannels(_search.text);
+      if (mounted && request == _channelRequest)
+        setState(() => _channels = result);
+    } on VibicProblem catch (error) {
+      if (mounted && request == _channelRequest)
+        setState(() => _channelError = error);
+    } finally {
+      if (mounted && request == _channelRequest)
+        setState(() => _findingChannels = false);
+    }
+  }
+
+  Future<void> _openChannel(PreviewChat item) async {
+    if (_openingChannel || _findingChannels) return;
+    final request = ++_channelRequest;
+    final revision = _membershipRevision;
+    setState(() => _openingChannel = true);
+    try {
+      final channel = await _server!.openChannel(item.serverId!);
+      if (!mounted ||
+          request != _channelRequest ||
+          ModalRoute.isCurrentOf(context) != true)
+        return;
+      if (revision != _membershipRevision) {
+        await _findChannels();
+        return;
+      }
+      unawaited(_openChat(channel));
+    } on VibicProblem catch (error) {
+      if (!mounted || request != _channelRequest) return;
+      if (error.status == 404 || error.status == 403) {
+        setState(
+          () => _channels = _channels
+              .where((chat) => chat.serverId != item.serverId)
+              .toList(),
+        );
+      }
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(error.message)));
+    } finally {
+      if (mounted && request == _channelRequest)
+        setState(() => _openingChannel = false);
+    }
+  }
+
+  void _selectTab(_HomeTab tab) {
+    _resetChannels();
     FocusManager.instance.primaryFocus?.unfocus();
     _search.clear();
     setState(() {
-      _showVibes = value;
+      _tab = tab;
       _query = '';
     });
   }
@@ -70,56 +260,35 @@ class _ChatsScreenState extends State<ChatsScreen> {
       _loadError = null;
     });
     try {
+      final revision = _membershipRevision;
       final chats = await _server!.list();
       if (!mounted) return;
+      // Do not let an earlier list request restore permissions revoked over WS.
+      if (revision != _membershipRevision) {
+        _reloadAfterRequest = true;
+        return;
+      }
       setState(() {
         _chats = chats;
         _sent.clear();
       });
+      unawaited(_server.reconcileCache(chats));
+      _server.realtime?.listRefreshed(chats);
     } on VibicProblem catch (error) {
-      if (mounted) setState(() => _loadError = error.message);
+      if (mounted) setState(() => _loadError = error);
     } finally {
-      if (mounted) setState(() => _loadingChats = false);
-    }
-  }
-
-  void _showError(VibicProblem problem) {
-    if (mounted) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(problem.message)));
-    }
-  }
-
-  Future<void> _account() async {
-    if (_signingOut) return;
-    final signOut = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Выйти из аккаунта?'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Отмена'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('Выйти'),
-          ),
-        ],
-      ),
-    );
-    if (!mounted || signOut != true) return;
-    _signingOut = true;
-    try {
-      await widget.api!.signOut();
-    } on VibicProblem catch (error) {
-      _showError(error);
-    } finally {
-      _signingOut = false;
+      if (mounted) {
+        setState(() => _loadingChats = false);
+        if (_reloadAfterRequest) {
+          _reloadAfterRequest = false;
+          _scheduleChatRefresh();
+        }
+      }
     }
   }
 
   Iterable<PreviewChat> get _filteredChats {
+    if (_publicSearch) return _channels;
     return _chats.where((chat) {
       if (_showVibes && !chat.isChannel) return false;
       final matchesFilter = switch (_filter) {
@@ -134,6 +303,27 @@ class _ChatsScreenState extends State<ChatsScreen> {
                   .toLowerCase()
                   .contains(_query));
     });
+  }
+
+  Future<void> _openNotification(String chatId) async {
+    final request = ++_notificationRequest;
+    try {
+      final chat = await _server!.resolveNotification(chatId);
+      if (!mounted ||
+          request != _notificationRequest ||
+          widget.api!.sessionExpired.value)
+        return;
+      _selectTab(_HomeTab.chats);
+      Navigator.of(context).popUntil((route) => route.isFirst);
+      unawaited(_openChat(chat));
+    } on VibicProblem catch (error) {
+      if (!mounted ||
+          request != _notificationRequest ||
+          widget.api!.sessionExpired.value)
+        return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(error.message)));
+    }
   }
 
   Future<void> _openChat(PreviewChat chat, {bool replace = false}) async {
@@ -229,6 +419,7 @@ class _ChatsScreenState extends State<ChatsScreen> {
       MaterialPageRoute(
         builder: (_) => NewChatScreen(
           api: server,
+          phoneBook: _phoneBook,
           people: _chats
               .where((chat) => chat.type == ChatType.personal)
               .toList(),
@@ -239,182 +430,279 @@ class _ChatsScreenState extends State<ChatsScreen> {
     if (mounted && chat != null) _openChat(chat);
   }
 
+  Future<void> _openContact(PhoneContact contact) async {
+    if (_openingContact) return;
+    FocusManager.instance.primaryFocus?.unfocus();
+    final phone = await pickContactNumber(context, contact);
+    if (!mounted || phone == null || _openingContact) return;
+    setState(() => _openingContact = true);
+    try {
+      final chat = await _server!.openByPhone(phone);
+      if (mounted) unawaited(_openChat(chat));
+    } on VibicProblem catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(error.message)));
+      }
+    } finally {
+      if (mounted) setState(() => _openingContact = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final colors = VibicPalette.of(context);
     final chats = _filteredChats.toList();
+    final showProfile = _tab == _HomeTab.profile;
+    final user = widget.user;
+    // Only the floating controls need to avoid system gestures. Let the
+    // scrollable paint through the area on either side of the pill.
+    final safeBottom = math.max(24.0, MediaQuery.paddingOf(context).bottom);
+    final labelExtra =
+        math.max(0.0, MediaQuery.textScalerOf(context).scale(10) - 10) * 1.5;
+    final listPadding = safeBottom + 145 + labelExtra;
     return ScreenFrame(
+      minimum: EdgeInsets.only(top: showProfile ? 40 : 45),
+      insetBottom: false,
       child: Stack(
         fit: StackFit.expand,
         children: [
-          Column(
-            children: [
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: SizedBox(
-                  height: 44,
-                  child: TextField(
-                    controller: _search,
-                    onChanged: (value) =>
-                        setState(() => _query = value.trim().toLowerCase()),
-                    textInputAction: TextInputAction.search,
-                    onSubmitted: _server == null || _showVibes
-                        ? null
-                        : (query) {
-                            if (query.trim().isNotEmpty)
-                              _pickChat(query: query);
-                          },
-                    style: const TextStyle(
-                      fontSize: 14,
-                      height: 19 / 14,
-                      letterSpacing: 0,
-                    ),
-                    textAlignVertical: TextAlignVertical.center,
-                    decoration: InputDecoration(
-                      hintText: _showVibes
-                          ? 'Поиск каналов'
-                          : 'Поиск чатов и людей',
-                      hintStyle: TextStyle(
-                        color: colors[VibicColor.secondaryText],
+          if (showProfile && user != null)
+            OwnAccountProfile(
+              user: user,
+              bottomPadding: safeBottom + 82 + labelExtra,
+              api: widget.api!,
+              onPushChanged: (enabled) =>
+                  unawaited(_push?.refresh(enabled: enabled, prompt: enabled)),
+              loadMedia: _server!.mediaUrl,
+              onChanged: (updated) => widget.onProfileChanged?.call(updated),
+            )
+          else
+            Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: SizedBox(
+                    height: 44,
+                    child: TextField(
+                      controller: _search,
+                      onChanged: _onQuery,
+                      textInputAction: TextInputAction.search,
+                      onSubmitted: _server == null
+                          ? null
+                          : _showVibes
+                          ? (_) => _findChannels()
+                          : (query) {
+                              if (query.trim().isNotEmpty)
+                                _pickChat(query: query);
+                            },
+                      style: const TextStyle(
+                        fontSize: 14,
+                        height: 19 / 14,
+                        letterSpacing: 0,
                       ),
-                      prefixIcon: const Center(
-                        widthFactor: 1,
-                        heightFactor: 1,
-                        child: AssetIcon('search', 20),
-                      ),
-                      prefixIconConstraints: const BoxConstraints(
-                        minWidth: 46,
-                        minHeight: 44,
-                      ),
-                      filled: true,
-                      fillColor: colors[VibicColor.surface],
-                      isDense: true,
-                      contentPadding: const EdgeInsets.only(right: 16),
-                      border: OutlineInputBorder(
-                        borderSide: BorderSide.none,
-                        borderRadius: BorderRadius.circular(22),
+                      textAlignVertical: TextAlignVertical.center,
+                      decoration: InputDecoration(
+                        hintText: _showVibes
+                            ? 'Поиск каналов'
+                            : 'Поиск чатов и людей',
+                        hintStyle: TextStyle(
+                          color: colors[VibicColor.secondaryText],
+                        ),
+                        prefixIcon: const Center(
+                          widthFactor: 1,
+                          heightFactor: 1,
+                          child: AssetIcon('search', 20),
+                        ),
+                        prefixIconConstraints: const BoxConstraints(
+                          minWidth: 46,
+                          minHeight: 44,
+                        ),
+                        filled: true,
+                        fillColor: colors[VibicColor.surface],
+                        isDense: true,
+                        contentPadding: const EdgeInsets.only(right: 16),
+                        border: OutlineInputBorder(
+                          borderSide: BorderSide.none,
+                          borderRadius: BorderRadius.circular(22),
+                        ),
                       ),
                     ),
                   ),
                 ),
-              ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 13),
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  child: Wrap(
-                    spacing: 12,
-                    children: [
-                      if (_showVibes)
-                        _ChatFilterChip('Мои вайбы', width: 110, selected: true)
-                      else
-                        for (final filter in ChatFilter.values)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 13),
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: Wrap(
+                      spacing: 12,
+                      children: [
+                        if (_showVibes)
                           _ChatFilterChip(
-                            filter.label,
-                            width: filter.width,
-                            selected: _filter == filter,
-                            onPressed: () => setState(() => _filter = filter),
-                          ),
-                    ],
+                            _publicSearch ? 'Вайбы' : 'Мои вайбы',
+                            width: 110,
+                            selected: true,
+                          )
+                        else
+                          for (final filter in ChatFilter.values)
+                            _ChatFilterChip(
+                              filter.label,
+                              width: filter.width,
+                              selected: _filter == filter,
+                              onPressed: () => setState(() => _filter = filter),
+                            ),
+                      ],
+                    ),
                   ),
                 ),
-              ),
-              Expanded(
-                child: _server != null
-                    ? _serverList(chats)
-                    : chats.isEmpty
-                    ? Padding(
-                        padding: const EdgeInsets.all(16),
-                        child: Align(
-                          alignment: Alignment.topCenter,
-                          child: Text(
-                            'Чаты не найдены',
-                            style: TextStyle(
-                              color: colors[VibicColor.secondaryText],
+                Expanded(
+                  child: _server != null
+                      ? _serverList(chats, listPadding)
+                      : chats.isEmpty
+                      ? Padding(
+                          padding: const EdgeInsets.all(16),
+                          child: Align(
+                            alignment: Alignment.topCenter,
+                            child: Text(
+                              'Чаты не найдены',
+                              style: TextStyle(
+                                color: colors[VibicColor.secondaryText],
+                              ),
                             ),
                           ),
+                        )
+                      : ListView.builder(
+                          keyboardDismissBehavior:
+                              ScrollViewKeyboardDismissBehavior.onDrag,
+                          padding: EdgeInsets.only(bottom: listPadding),
+                          itemCount: chats.length,
+                          itemBuilder: (context, index) {
+                            final chat = chats[index];
+                            final latest = _sent[chat]?.last;
+                            return _ChatRow(
+                              chat: chat,
+                              preview: latest?.preview ?? chat.preview,
+                              time: latest?.time ?? chat.time,
+                              onTap: () => _openChat(chat),
+                            );
+                          },
                         ),
-                      )
-                    : ListView.builder(
-                        keyboardDismissBehavior:
-                            ScrollViewKeyboardDismissBehavior.onDrag,
-                        padding: const EdgeInsets.only(bottom: 145),
-                        itemCount: chats.length,
-                        itemBuilder: (context, index) {
-                          final chat = chats[index];
-                          final latest = _sent[chat]?.last;
-                          return _ChatRow(
-                            chat: chat,
-                            preview: latest?.preview ?? chat.preview,
-                            time: latest?.time ?? chat.time,
-                            onTap: () => _openChat(chat),
-                          );
-                        },
-                      ),
-              ),
-            ],
-          ),
+                ),
+              ],
+            ),
           if (MediaQuery.viewInsetsOf(context).bottom == 0) ...[
             Positioned(
-              bottom: 4,
+              bottom: safeBottom + 4,
               left: 0,
               right: 0,
               child: Center(
                 child: _ChatNavigation(
-                  onAccount: _server == null ? null : _account,
-                  onChats: _showVibes ? () => _selectVibes(false) : null,
-                  onVibes: _server != null && !_showVibes
-                      ? () => _selectVibes(true)
+                  onAccount: _server != null && user != null && !showProfile
+                      ? () => _selectTab(_HomeTab.profile)
                       : null,
-                  showVibes: _showVibes,
-                  profileInitial: widget.user == null
+                  onChats: _tab != _HomeTab.chats
+                      ? () => _selectTab(_HomeTab.chats)
+                      : null,
+                  onVibes: _server != null && !_showVibes
+                      ? () => _selectTab(_HomeTab.vibes)
+                      : null,
+                  tab: _tab,
+                  profileInitial: user == null
                       ? 'S'
-                      : chatInitials(displayName(widget.user)),
+                      : chatInitials(displayName(user)),
                 ),
               ),
             ),
-            Positioned(
-              bottom: 81,
-              right: 16,
-              child: SizedBox.square(
-                dimension: 54,
-                child: FloatingActionButton(
-                  onPressed: _pickChat,
-                  tooltip: 'Новый чат',
-                  backgroundColor: colors[VibicColor.composeAction],
-                  elevation: 0,
-                  shape: const CircleBorder(),
-                  child: const AssetIcon('plus', 26),
+            if (!showProfile)
+              Positioned(
+                bottom: safeBottom + 81 + labelExtra,
+                right: 16,
+                child: SizedBox.square(
+                  dimension: 54,
+                  child: FloatingActionButton(
+                    onPressed: _pickChat,
+                    tooltip: 'Новый чат',
+                    backgroundColor: colors[VibicColor.composeAction],
+                    elevation: 0,
+                    shape: const CircleBorder(),
+                    child: const AssetIcon('plus', 26),
+                  ),
                 ),
               ),
-            ),
           ],
         ],
       ),
     );
   }
 
-  Widget _serverList(List<PreviewChat> chats) {
-    if (_loadingChats && _chats.isEmpty) {
+  Widget _serverList(List<PreviewChat> chats, double listPadding) {
+    final issue = _publicSearch ? _channelError : _loadError;
+    final reload = _publicSearch ? _findChannels : _loadChats;
+    if (_chats.isEmpty &&
+        !_showVibes &&
+        _query.isEmpty &&
+        _filter == ChatFilter.all) {
+      if (_loadingChats) return const ChatListSkeleton();
+      return ChatListNotice(
+        kind: issue == null
+            ? ChatNotice.empty
+            : issue.connectionFailed
+            ? ChatNotice.offline
+            : ChatNotice.error,
+        onAction: issue == null ? _pickChat : _loadChats,
+        onRefresh: _loadChats,
+      );
+    }
+    if (_publicSearch
+        ? _findingChannels && chats.isEmpty
+        : _loadingChats && _chats.isEmpty) {
       return const Center(child: CircularProgressIndicator());
     }
-    final error = _loadError;
+    final error = issue?.message;
+    final book = _phoneBook!;
+    final searchContacts =
+        !_showVibes && _query.isNotEmpty && !_query.startsWith('@');
+    final contactMatches = searchContacts
+        ? book.search(_query, limit: 5)
+        : const <PhoneContact>[];
     return RefreshIndicator(
-      onRefresh: _loadChats,
+      onRefresh: reload,
       child: ListView(
         physics: const AlwaysScrollableScrollPhysics(),
         keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-        padding: const EdgeInsets.only(bottom: 145),
+        padding: EdgeInsets.only(bottom: listPadding),
         children: [
+          if (_openingContact || _openingChannel || _findingChannels)
+            const LinearProgressIndicator(),
           if (error != null)
             ListTile(
               title: Text(error),
               trailing: TextButton(
-                onPressed: _loadChats,
+                onPressed: reload,
                 child: const Text('Повторить'),
               ),
             ),
-          if (error == null && chats.isEmpty)
+          if (contactMatches.isNotEmpty) ...[
+            const ListTile(dense: true, title: Text('Контакты телефона')),
+            for (final contact in contactMatches.take(4))
+              PhoneContactTile(
+                contact,
+                onTap: _openingContact || book.loading
+                    ? null
+                    : () => _openContact(contact),
+              ),
+            if (contactMatches.length > 4)
+              TextButton(
+                onPressed: () => _pickChat(query: _search.text),
+                child: const Text('Все совпадения в контактах'),
+              ),
+          ] else if (searchContacts && !book.imported && !book.loading)
+            ListTile(
+              leading: const AssetIcon('profile-contacts', 20),
+              title: const Text('Искать в контактах телефона'),
+              onTap: () => _pickChat(query: _search.text),
+            ),
+          if (error == null && chats.isEmpty && contactMatches.isEmpty)
             Padding(
               padding: const EdgeInsets.all(16),
               child: Center(
@@ -428,7 +716,7 @@ class _ChatsScreenState extends State<ChatsScreen> {
               chat: chat,
               preview: chat.preview,
               time: chat.time,
-              onTap: () => _openChat(chat),
+              onTap: () => _publicSearch ? _openChannel(chat) : _openChat(chat),
               loadMedia: _server?.mediaUrl,
             ),
         ],
@@ -582,7 +870,7 @@ class _ChatRow extends StatelessWidget {
                                 borderRadius: BorderRadius.circular(11),
                               ),
                               child: Text(
-                                '${chat.unread}',
+                                chat.unread > 99 ? '99+' : '${chat.unread}',
                                 textAlign: TextAlign.center,
                                 style: TextStyle(
                                   fontSize: 12,
@@ -609,14 +897,14 @@ class _ChatNavigation extends StatelessWidget {
     this.onAccount,
     this.onChats,
     this.onVibes,
-    required this.showVibes,
+    required this.tab,
     required this.profileInitial,
   });
 
   final VoidCallback? onAccount;
   final VoidCallback? onChats;
   final VoidCallback? onVibes;
-  final bool showVibes;
+  final _HomeTab tab;
   final String profileInitial;
 
   @override
@@ -643,9 +931,11 @@ class _ChatNavigation extends StatelessWidget {
             AssetIcon(
               'chat',
               23,
-              tint: showVibes ? colors[VibicColor.navigationIcon] : null,
+              tint: tab == _HomeTab.chats
+                  ? null
+                  : colors[VibicColor.navigationIcon],
             ),
-            selected: !showVibes,
+            selected: tab == _HomeTab.chats,
             onTap: onChats,
           ),
           _NavigationItem(
@@ -653,27 +943,32 @@ class _ChatNavigation extends StatelessWidget {
             AssetIcon(
               'megaphone',
               23,
-              tint: showVibes
+              tint: tab == _HomeTab.vibes
                   ? colors[VibicColor.selectedNavigationIcon]
                   : null,
             ),
-            selected: showVibes,
+            selected: tab == _HomeTab.vibes,
             onTap: onVibes,
           ),
           _NavigationItem(
             'Профиль',
             CircleAvatar(
               radius: 13,
-              backgroundColor: colors[VibicColor.profileAvatar],
+              backgroundColor: tab == _HomeTab.profile
+                  ? const Color(0xffb260f3)
+                  : colors[VibicColor.profileAvatar],
               child: Text(
                 profileInitial.characters.take(1).toString(),
                 style: TextStyle(
-                  color: colors[VibicColor.text],
+                  color: tab == _HomeTab.profile
+                      ? const Color(0xff2a1838)
+                      : colors[VibicColor.text],
                   fontWeight: FontWeight.w600,
                   fontSize: 14,
                 ),
               ),
             ),
+            selected: tab == _HomeTab.profile,
             onTap: onAccount,
           ),
         ],

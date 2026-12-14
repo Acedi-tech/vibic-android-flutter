@@ -1,0 +1,9 @@
+# Use a signed-out test installation. Does not clear user data or request SMS.
+appId: ${APP_ID}
+---
+- launchApp
+- assertVisible: "Вход в Vibic"
+- assertVisible: "Отправим код подтверждения по SMS[.]"
+- tapOn: "Продолжить"
+- assertVisible: "Введите 10 цифр после [+]7"
+- assertNotVisible: "Введите код"

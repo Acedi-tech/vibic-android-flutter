@@ -27,10 +27,12 @@ class ContactProfileScreen extends StatefulWidget {
     required this.onMuteChanged,
     required this.onFindMessage,
     this.loadMedia,
+    this.online,
     super.key,
   });
 
   final PreviewChat chat;
+  final bool? online;
   final List<PreviewMessage> messages;
   final bool contactAdded;
   final bool muted;
@@ -205,7 +207,7 @@ class _ContactProfileScreenState extends State<ContactProfileScreen> {
                           ),
                         ),
                       ),
-                      if (chat.online)
+                      if (widget.online ?? chat.online)
                         Text(
                           'В сети',
                           style: TextStyle(
@@ -247,7 +249,8 @@ class _ContactProfileScreenState extends State<ContactProfileScreen> {
                           offset: const Offset(0, 48),
                           icon: const Icon(Icons.more_vert, size: 20),
                           itemBuilder: (_) => [
-                            if (chat.username case final username?)
+                            if (chat.username case final username?
+                                when username.trim().isNotEmpty)
                               PopupMenuItem<void>(
                                 onTap: () => _copy(
                                   'https://vibic.app/$username',
@@ -297,10 +300,11 @@ class _ContactProfileScreenState extends State<ContactProfileScreen> {
                   ],
                 ),
                 const SizedBox(height: 14),
-                if (chat.username case final username?)
+                if (chat.username case final username?
+                    when username.trim().isNotEmpty)
                   _ProfileField(
                     value: '@$username',
-                    label: 'Имя пользователя',
+                    label: 'username',
                     trailing: SizedBox.square(
                       dimension: 40,
                       child: IconButton(
@@ -312,7 +316,7 @@ class _ContactProfileScreenState extends State<ContactProfileScreen> {
                   ),
                 if (chat.phone case final phone?)
                   _ProfileField(value: phone, label: 'Телефон'),
-                if (chat.bio case final bio?)
+                if (chat.bio case final bio? when bio.trim().isNotEmpty)
                   _ProfileField(value: bio, label: 'О себе', emphasis: false),
                 if (widget.onContactChanged case final onContactChanged?)
                   InkWell(

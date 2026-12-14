@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -26,9 +27,22 @@ http.Response _json(Object body, [int status = 200]) => http.Response.bytes(
 );
 
 void main() {
-  TestWidgetsFlutterBinding.ensureInitialized();
+  final binding = TestWidgetsFlutterBinding.ensureInitialized();
+  const contactsChannel = MethodChannel('flutter_contacts');
 
-  setUp(() => FlutterSecureStorage.setMockInitialValues({}));
+  setUp(() {
+    FlutterSecureStorage.setMockInitialValues({});
+    binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      contactsChannel,
+      (_) async => 'notDetermined',
+    );
+  });
+  tearDown(
+    () => binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      contactsChannel,
+      null,
+    ),
+  );
 
   testWidgets('SMS registration opens server chat and sends text', (
     tester,
@@ -150,7 +164,11 @@ void main() {
           throw StateError('Unexpected request $action');
       }
     });
-    final api = VibicApi(baseUrl: _baseUrl, client: client);
+    final api = VibicApi(
+      baseUrl: _baseUrl,
+      client: client,
+      socketConnector: null,
+    );
     await tester.pumpWidget(VibicApp(api: api));
     await tester.pumpAndSettle();
 
@@ -303,4 +321,196 @@ void main() {
     expect(await api.restoreSession(), {'first_name': 'Анна'});
     expect(await storage.read(key: _storageKey), 'refresh-rotated');
   });
+
+  testWidgets(
+    'own profile reads and saves data, settings and device sessions',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 844);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      const storage = FlutterSecureStorage();
+      await storage.write(key: _storageKey, value: 'previous-token');
+      final profile = <String, Object?>{
+        'id': 'me',
+        'first_name': 'Анна',
+        'last_name': null,
+        'phone': '+79991234567',
+        'username': 'anna_demo',
+        'bio': 'На связи',
+      };
+      final settings = <String, Object>{
+        'last_seen': 'contacts',
+        'phone': 'nobody',
+        'findable_by_phone': true,
+        'push_enabled': true,
+        'show_preview': true,
+      };
+      var remoteSession = true;
+      var profileReads = 0;
+      final client = MockClient((request) async {
+        final action = '${request.method} ${request.url.path}';
+        final body = request.body.isEmpty
+            ? <String, dynamic>{}
+            : jsonDecode(request.body) as Map<String, dynamic>;
+        switch (action) {
+          case 'POST /v2/auth/refresh':
+            return _json(_tokens('profile'));
+          case 'GET /v2/me':
+            profileReads++;
+            return _json(profile);
+          case 'GET /v2/chats':
+            return _json({'items': [], 'next_cursor': null});
+          case 'PATCH /v2/me':
+            expectSync(body, {'first_name': 'Анна-Мария'});
+            profile.addAll(body);
+            return _json(profile);
+          case 'GET /v2/me/settings':
+            return _json(settings);
+          case 'PATCH /v2/me/settings':
+            expectSync(
+              body,
+              anyOf({'push_enabled': false}, {'last_seen': 'nobody'}),
+            );
+            settings.addAll(body.cast<String, Object>());
+            return _json(settings);
+          case 'GET /v2/me/sessions':
+            return _json({
+              'items': [
+                {
+                  'id': 'current',
+                  'is_current': true,
+                  'device_name': 'Pixel',
+                  'platform': 'android',
+                },
+                if (remoteSession)
+                  {
+                    'id': 'other',
+                    'is_current': false,
+                    'device_name': 'Другой телефон',
+                    'platform': 'android',
+                  },
+              ],
+            });
+          case 'DELETE /v2/me/sessions/other':
+            remoteSession = false;
+            return http.Response('', 204);
+          default:
+            throw StateError('Unexpected request $action');
+        }
+      });
+      final api = VibicApi(
+        baseUrl: _baseUrl,
+        client: client,
+        socketConnector: null,
+      );
+      await tester.pumpWidget(VibicApp(api: api));
+      await tester.pumpAndSettle();
+
+      Future<void> tap(Finder finder) async {
+        await tester.ensureVisible(finder);
+        await tester.tap(finder);
+        await tester.pumpAndSettle();
+      }
+
+      await tap(find.text('Профиль'));
+      expect(find.text('Анна'), findsWidgets);
+      expect(find.text('+7 (999) 123-45-67'), findsOneWidget);
+      expect(find.text('@anna_demo'), findsOneWidget);
+      expect(find.text('Выйти из аккаунта?'), findsNothing);
+      await tap(find.byTooltip('Редактировать профиль'));
+      await tester.enterText(find.byType(TextFormField).first, 'Анна-Мария');
+      await tap(find.text('Сохранить'));
+      expect(find.text('Анна-Мария'), findsOneWidget);
+
+      await tap(find.text('Уведомления'));
+      await tap(find.text('Push-уведомления'));
+      expect(settings['push_enabled'], false);
+      await tap(find.byTooltip('Назад'));
+
+      await tap(find.text('Конфиденциальность'));
+      await tap(find.text('Был(а) в сети'));
+      await tap(find.text('Никто'));
+      expect(settings['last_seen'], 'nobody');
+      await tap(find.byTooltip('Назад'));
+      await tap(find.byTooltip('Назад'));
+
+      expect(find.text('2'), findsOneWidget);
+      await tap(find.text('Подключённые устройства'));
+      expect(find.text('Это устройство'), findsOneWidget);
+      await tap(find.text('Завершить'));
+      await tap(find.text('Завершить').last);
+      expect(remoteSession, false);
+      expect(find.text('Другой телефон'), findsNothing);
+      await tap(find.byTooltip('Назад'));
+
+      expect(find.text('1'), findsOneWidget);
+      await tap(find.text('Тема оформления'));
+      await tap(find.text('Светлая'));
+      expect(find.text('Выберите тему оформления'), findsOneWidget);
+      expect(
+        Theme.of(tester.element(find.text('Светлая'))).brightness,
+        Brightness.light,
+      );
+      await tap(find.byTooltip('Назад'));
+      expect(
+        Theme.of(tester.element(find.text('Анна-Мария'))).brightness,
+        Brightness.light,
+      );
+      expect(await storage.read(key: 'vibic.appearance'), 'light');
+      await tap(find.text('Чаты'));
+      await tap(find.text('Профиль'));
+      expect(profileReads, 3);
+      expect(find.text('Анна-Мария'), findsOneWidget);
+    },
+  );
+
+  test(
+    'avatar bytes go to signed storage and are confirmed through the API',
+    () async {
+      const storage = FlutterSecureStorage();
+      await storage.write(key: _storageKey, value: 'previous-token');
+      final bytes = Uint8List.fromList([1, 2, 3]);
+      final actions = <String>[];
+      final client = MockClient((request) async {
+        final action =
+            '${request.method} ${request.url.host}${request.url.path}';
+        actions.add(action);
+        switch (action) {
+          case 'POST test.vibic.invalid/v2/auth/refresh':
+            return _json(_tokens('avatar'));
+          case 'GET test.vibic.invalid/v2/me':
+            return _json({'first_name': 'Анна'});
+          case 'POST test.vibic.invalid/v2/media/uploads':
+            expect(jsonDecode(request.body), {'kind': 'avatar', 'size': 3});
+            return _json({
+              'media_id': 'asset-id',
+              'upload': {
+                'url': 'https://media.vibic.invalid/avatar?sig=test',
+                'method': 'PUT',
+                'expires_at': '2099-01-01T00:00:00Z',
+                'headers': {'Content-Length': '3'},
+              },
+            }, 201);
+          case 'PUT media.vibic.invalid/avatar':
+            expect(request.bodyBytes, bytes);
+            expect(request.headers['authorization'], isNull);
+            return http.Response('', 200);
+          case 'POST test.vibic.invalid/v2/media/asset-id/complete':
+            return _json({
+              'id': 'asset-id',
+              'kind': 'avatar',
+              'file_size': 3,
+              'blocked': false,
+            });
+          default:
+            throw StateError('Unexpected request $action');
+        }
+      });
+      final api = VibicApi(baseUrl: _baseUrl, client: client);
+      await api.restoreSession();
+      expect(await api.uploadAvatar(bytes), 'asset-id');
+      expect(actions.skip(2), hasLength(3));
+    },
+  );
 }

@@ -1,10 +1,36 @@
+import java.util.Base64
+
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+// Keep source-only checkouts buildable without local Firebase configuration.
+if (file("google-services.json").isFile) {
+    apply(plugin = "com.google.gms.google-services")
+}
+
+// Flutter passes each --dart-define as a separate base64-encoded entry.
+// All variants use the restrictive main resource unless explicitly opted in.
+val transportOptions = providers.gradleProperty("dart-defines").orNull
+    .orEmpty().split(',').filter { it.isNotEmpty() }
+    .map { Base64.getDecoder().decode(it).toString(Charsets.UTF_8) }
+    .filter { it.substringBefore('=') in setOf("VIBIC_API_URL", "VIBIC_INTERNAL_HTTP") }
+require(transportOptions.map { it.substringBefore('=') }.distinct().size == transportOptions.size) {
+    "Duplicate Vibic transport setting"
+}
+val internalHttp = "VIBIC_INTERNAL_HTTP=true" in transportOptions
+require(!internalHttp || transportOptions.none { it.startsWith("VIBIC_API_URL=") }) {
+    "Use either the HTTPS endpoint or the internal Android test stand"
+}
+
 android {
+    if (internalHttp) {
+        sourceSets.getByName("release").res.srcDir("src/internalHttp/res")
+        sourceSets.getByName("debug").res.srcDir("src/internalHttp/res")
+    }
+
     namespace = "com.vibic.vibic_flutter_preview"
     compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion

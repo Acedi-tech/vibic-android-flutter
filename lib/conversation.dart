@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
@@ -6,9 +7,12 @@ import 'package:uuid/uuid.dart';
 
 import 'chat_api.dart';
 import 'chat_playback.dart';
+import 'chat_read_cursor.dart';
+import 'chat_realtime.dart';
 import 'chat_recording.dart';
 import 'contact_profile.dart';
 import 'demo_chats.dart';
+import 'history_cache.dart';
 import 'keyboard_target.dart';
 import 'photo_viewer.dart';
 import 'theme.dart';
@@ -45,10 +49,36 @@ class _ConversationScreenState extends State<ConversationScreen> {
   int _shownPin = 0;
   final _draft = TextEditingController();
   final _scroll = ScrollController();
+  final _viewportKey = GlobalKey();
+  final _unreadAnchor = GlobalKey();
+  final _laterChanges = <String, ChatMessageChange>{};
+  ChatReadCursor? _reads;
+  int? _openingSeq;
+  bool _hasNewer = false;
+  bool _fillNextPage = false;
+  bool _measuring = false;
+  bool _leaving = false;
+  int _accessRevision = 0;
+  double _composerInset = 0;
+  late int _readByOthers = widget.chat.readByOthers;
   final _messageKeys = <Object, GlobalKey>{};
+  final _realtimeChanges = SplayTreeMap<int, ChatMessageChange>();
+  final _deletedIds = <String>{};
+  StreamSubscription<RealtimeNotice>? _realtimeSubscription;
+  late int? _eventCursor = widget.chat.lastEventSeq;
+  late int _clearedSeq = widget.chat.clearedSeq;
+  bool _historyReady = false;
+  bool _restoredHistory = false;
+  Timer? _saveTimer;
+  bool _syncing = false;
+  bool _syncRequested = false;
+  bool _changeFeedAvailable = true;
   bool _loadingHistory = false;
   bool _hasOlder = false;
   bool _sending = false;
+  late bool _canSend = widget.chat.canSend;
+  late String? _restriction = widget.chat.restriction;
+  late final _online = ValueNotifier(widget.chat.online);
   late bool _muted = widget.api == null
       ? _contactPreferences.muted
       : widget.chat.muted;
@@ -75,20 +105,115 @@ class _ConversationScreenState extends State<ConversationScreen> {
   @override
   void initState() {
     super.initState();
+    if (_restriction case final message?) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && ModalRoute.isCurrentOf(context) == true)
+          _showError(message);
+      });
+    }
     _lifecycle = AppLifecycleListener(
+      onResume: () {
+        _reads?.retry();
+        _scheduleMeasure();
+        WidgetsBinding.instance.ensureVisualUpdate();
+      },
       onPause: () {
+        if (widget.api != null) _online.value = false;
         unawaited(_recorder.finish(send: false));
         unawaited(_playback.pause());
       },
     );
     if (widget.pinnedIndices.isNotEmpty)
       _shownPin = widget.pinnedIndices.length - 1;
-    if (widget.api != null) _loadHistory();
+    if (widget.api case final server?) {
+      final chatId = widget.chat.serverId!;
+      if (widget.chat.lastReadSeq case final lastRead?
+          when !widget.chat.isGuest) {
+        _reads = ChatReadCursor(
+          math.max(lastRead, _clearedSeq),
+          (seq) => server.markRead(chatId, seq),
+        );
+      }
+      _scroll.addListener(_onScroll);
+      if (server.realtime case final realtime?) {
+        _realtimeSubscription = realtime.events.listen(_onRealtime);
+        _syncRequested = true;
+      }
+      _loadHistory();
+    }
   }
 
-  Future<void> _loadHistory({bool older = false}) async {
-    if (_loadingHistory || _sending) return;
+  void _onScroll() {
+    _scheduleMeasure();
+    if (!_scroll.hasClients || _leaving || !_historyReady) return;
+    final position = _scroll.position;
+    if (!position.isScrollingNotifier.value || position.outOfRange) return;
+    final forward = _openingSeq != null;
+    if (_hasNewer && forward && position.extentAfter < 80) {
+      unawaited(_loadHistory(newer: true));
+    } else if (_hasOlder &&
+        (forward ? position.extentBefore : position.extentAfter) < 80) {
+      unawaited(_loadHistory(older: true));
+    }
+  }
+
+  void _scheduleMeasure() {
+    if (_reads == null || _measuring || _leaving || !mounted) return;
+    _measuring = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _measuring = false;
+      if (!mounted ||
+          _leaving ||
+          !_historyReady ||
+          _recorder.type != null ||
+          ModalRoute.of(context)?.isCurrent != true ||
+          WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed)
+        return;
+      final viewport = _viewportKey.currentContext?.findRenderObject();
+      if (viewport is! RenderBox || !viewport.hasSize || !viewport.attached)
+        return;
+      if (!_syncing &&
+          !_loadingHistory &&
+          !_sending &&
+          _hasNewer &&
+          _scroll.hasClients &&
+          _scroll.position.extentAfter == 0 &&
+          _fillNextPage) {
+        _fillNextPage = false;
+        unawaited(_loadHistory(newer: true));
+      }
+      final bottom = viewport.size.height - _composerInset;
+      if (bottom <= 0) return;
+      // Cached ListView children exist outside the painted viewport too.
+      for (var i = _messages.length - 1; i >= 0; i--) {
+        final message = _messages[i];
+        final seq = message.serverSeq;
+        if (seq == null || seq <= _reads!.confirmed) break;
+        final row = _messageKeys[message.serverId]?.currentContext
+            ?.findRenderObject();
+        if (row is! RenderBox || !row.attached || !row.hasSize) continue;
+        final top = row.localToGlobal(Offset.zero, ancestor: viewport).dy;
+        final height = row.size.height - _messageSpacing(i);
+        if (top < bottom && top + height > 0) {
+          _reads!.show(seq);
+          break;
+        }
+      }
+    });
+  }
+
+  Future<void> _loadHistory({bool older = false, bool newer = false}) async {
+    if (_loadingHistory || _sending || _syncing || _leaving) return;
     final before = older ? _messages.firstOrNull?.serverSeq : null;
+    final after = newer ? _messages.lastOrNull?.serverSeq : null;
+    final around =
+        !older &&
+            !newer &&
+            !_historyReady &&
+            widget.chat.unread > 0 &&
+            _reads != null
+        ? _reads!.confirmed + 1
+        : null;
     setState(() {
       _loadingHistory = true;
       _historyError = null;
@@ -97,45 +222,491 @@ class _ConversationScreenState extends State<ConversationScreen> {
       final page = await widget.api!.history(
         widget.chat.serverId!,
         before: before,
-        readByOthers: widget.chat.readByOthers,
+        after: after,
+        around: around,
+        readByOthers: _readByOthers,
       );
-      if (!mounted) return;
+      if (!mounted || _leaving) return;
       setState(() {
-        _hasOlder = page.hasOlder;
+        _historyReady = true;
+        if (!newer) _hasOlder = page.hasOlder;
+        if (!older) {
+          _hasNewer = page.hasNewer;
+          _fillNextPage = _hasNewer && page.messages.isNotEmpty;
+        }
+        final visible = page.messages.where(_isVisible).toList();
         if (older) {
-          _messages.insertAll(0, page.messages);
+          _messages.insertAll(0, visible.where((m) => m.serverSeq! < before!));
+        } else if (newer) {
+          _messages.addAll(visible.where((m) => m.serverSeq! > after!));
         } else {
+          _openingSeq =
+              around != null && visible.any((m) => m.serverSeq! >= around)
+              ? around
+              : null;
           _messages
             ..clear()
-            ..addAll(page.messages);
+            ..addAll(visible);
+          if (_eventCursor == null) {
+            for (final message in _messages) {
+              if (message.serverEventSeq case final seq?
+                  when seq > (_eventCursor ?? -1)) {
+                _eventCursor = seq;
+              }
+            }
+          }
           _messageKeys.removeWhere(
             (key, _) => !_messages.any((message) => message.serverId == key),
           );
         }
       });
+      _restoredHistory = false;
+      if (!older && _laterChanges.isNotEmpty) {
+        final pending = _laterChanges.values.toList();
+        _laterChanges.clear();
+        _mergeChanges(pending);
+      }
+      _persistWindow();
     } on VibicProblem catch (error) {
-      if (!mounted) return;
+      if (!mounted || _leaving) return;
+      if (error.status == 404 || error.status == 403) {
+        widget.api?.local?.suspend(widget.chat.serverId!);
+        unawaited(_verifyAccess());
+      }
+      if (!_historyReady &&
+          (error.connectionFailed || (error.status ?? 0) >= 500)) {
+        if (await _restoreWindow(around)) {
+          if (mounted && !_leaving) _showError(error.message);
+          return;
+        }
+      }
+      if (!mounted || _leaving) return;
       if (_messages.isEmpty) {
         setState(() => _historyError = error.message);
       } else {
         _showError(error.message);
       }
     } finally {
-      if (mounted) setState(() => _loadingHistory = false);
+      if (mounted) {
+        setState(() => _loadingHistory = false);
+        _processRealtime();
+      }
     }
+  }
+
+  Future<bool> _restoreWindow(int? around) async {
+    if (widget.chat.isGuest) return false;
+    final cache = widget.api?.local;
+    final cursor = _eventCursor;
+    if (cache == null || cursor == null) return false;
+    final saved = await cache.restore(
+      widget.chat.serverId!,
+      minimumEvent: cursor,
+      cleared: _clearedSeq,
+    );
+    if (saved == null ||
+        !mounted ||
+        _leaving ||
+        saved.messages.isEmpty ||
+        _realtimeChanges.isNotEmpty ||
+        widget.api?.local != cache)
+      return false;
+    if (around != null &&
+        saved.hasOlder &&
+        saved.messages.first.serverSeq! > around)
+      return false;
+    if (around == null && saved.hasNewer) return false;
+    if (around != null &&
+        saved.hasNewer &&
+        saved.messages.last.serverSeq! < around)
+      return false;
+    final visible = saved.messages.where(_isVisible).toList();
+    if (visible.isEmpty) return false;
+    setState(() {
+      _messages
+        ..clear()
+        ..addAll(visible);
+      _eventCursor = saved.eventSeq;
+      _openingSeq = around;
+      _hasOlder = saved.hasOlder;
+      _hasNewer = saved.hasNewer;
+      _historyReady = true;
+      _restoredHistory = true;
+    });
+    return true;
+  }
+
+  void _persistWindow() {
+    if (widget.chat.isGuest) return;
+    final cache = widget.api?.local;
+    final cursor = _eventCursor;
+    if (cache == null ||
+        cursor == null ||
+        !_historyReady ||
+        _leaving ||
+        _realtimeChanges.isNotEmpty ||
+        _restoredHistory)
+      return;
+    unawaited(
+      cache.save(
+        widget.chat.serverId!,
+        HistoryWindow(
+          _messages,
+          eventSeq: cursor,
+          hasOlder: _hasOlder,
+          hasNewer: _hasNewer,
+        ),
+        cleared: _clearedSeq,
+      ),
+    );
+  }
+
+  void _scheduleSave() {
+    if (widget.api?.local == null || _leaving) return;
+    _saveTimer ??= Timer(const Duration(milliseconds: 250), () {
+      _saveTimer = null;
+      _persistWindow();
+    });
+  }
+
+  bool _isVisible(PreviewMessage message) =>
+      (message.serverSeq ?? 0) > _clearedSeq &&
+      !_deletedIds.contains(message.serverId);
+
+  void _clearThrough(int cleared) {
+    if (cleared <= _clearedSeq) return;
+    setState(() {
+      _clearedSeq = cleared;
+      unawaited(
+        widget.api?.local?.advance(widget.chat.serverId!, cleared: cleared),
+      );
+      _scheduleSave();
+      _reads?.confirm(cleared);
+      _laterChanges.removeWhere((_, change) => !_isVisible(change.message!));
+      _messages.removeWhere((message) => !_isVisible(message));
+      final retained = _messages.map((m) => m.serverId).toSet();
+      _messageKeys.removeWhere((id, _) => !retained.contains(id));
+      if (_messages.isEmpty) {
+        _hasOlder = false;
+        _hasNewer = false;
+        _openingSeq = null;
+      }
+    });
+  }
+
+  void _closeRemovedChat() {
+    if (_leaving || !mounted) return;
+    _leaving = true;
+    unawaited(widget.api?.local?.revoke(widget.chat.serverId!));
+    _reads?.close(flush: false);
+    unawaited(_playback.pause());
+    unawaited(_recorder.finish(send: false));
+    _draft.clear();
+    setState(() {
+      _canSend = false;
+      _messages.clear();
+      _messageKeys.clear();
+      _laterChanges.clear();
+      _realtimeChanges.clear();
+    });
+    final route = ModalRoute.of(context);
+    if (route != null && route.isActive && !route.isFirst) {
+      Navigator.of(context).removeRoute(route);
+    }
+  }
+
+  void _setCanSend(bool allowed) {
+    if (_canSend == allowed) return;
+    if (!allowed) {
+      FocusScope.of(context).unfocus();
+      unawaited(_recorder.finish(send: false));
+    }
+    setState(() => _canSend = allowed);
+  }
+
+  void _applySnapshot(PreviewChat chat, {bool sync = true}) {
+    if (_restriction != chat.restriction) {
+      _restriction = chat.restriction;
+      if (_restriction case final message?) _showError(message);
+    }
+    if (widget.chat.type == ChatType.personal &&
+        chat.type == ChatType.personal) {
+      _setCanSend(chat.canSend);
+    }
+    if (widget.chat.isChannel && chat.isChannel) {
+      if (chat.isGuest && !widget.chat.isGuest) {
+        _reads?.close(flush: false);
+        _reads = null;
+        unawaited(widget.api?.local?.revoke(chat.serverId!));
+      }
+      _setCanSend(chat.canSend);
+    }
+    if (widget.chat.peerId != null && widget.chat.peerId == chat.peerId) {
+      _online.value = chat.online;
+    }
+    _reads?.confirm(chat.lastReadSeq ?? 0);
+    _clearThrough(chat.clearedSeq);
+    if (!chat.isChannel && chat.readByOthers > _readByOthers) {
+      setState(() => _readByOthers = chat.readByOthers);
+    }
+    if (sync && (chat.lastEventSeq ?? 0) > (_eventCursor ?? 0)) {
+      _syncRequested = true;
+      _processRealtime();
+    }
+  }
+
+  Future<void> _verifyAccess() async {
+    final revision = ++_accessRevision;
+    try {
+      final chat = await widget.api!.getChat(widget.chat.serverId!);
+      if (!mounted || _leaving || revision != _accessRevision) return;
+      unawaited(widget.api?.local?.confirm(chat));
+      _applySnapshot(chat, sync: false);
+    } on VibicProblem catch (error) {
+      if (error.status == 404 && revision == _accessRevision)
+        _closeRemovedChat();
+    }
+  }
+
+  void _onRealtime(RealtimeNotice notice) {
+    if (!mounted || _leaving) return;
+    if (notice is RealtimeFrame && notice.type == 'presence') {
+      final payload = notice.payload;
+      if (widget.chat.type == ChatType.personal &&
+          widget.chat.peerId != null &&
+          payload['user_id'] == widget.chat.peerId &&
+          payload['online'] is bool) {
+        _online.value = payload['online'] as bool;
+      }
+      return;
+    }
+    if (notice is RefreshedChats) {
+      final current = notice.chats
+          .where((c) => c.serverId == widget.chat.serverId)
+          .firstOrNull;
+      if (current == null) {
+        // Missing from the list is not evidence of revocation (SY1).
+        unawaited(_verifyAccess());
+      } else {
+        _accessRevision++;
+        _applySnapshot(current);
+      }
+      return;
+    }
+    if (notice is RealtimeSync) {
+      if (notice.disconnected) _online.value = false;
+      _reads?.retry();
+      _syncRequested = true;
+      if (!_historyReady) {
+        unawaited(_loadHistory());
+        return;
+      }
+    } else if (notice case final RealtimeFrame frame
+        when frame.chatId == widget.chat.serverId) {
+      if (frame.type == 'chat.removed' &&
+          widget.chat.type == ChatType.community &&
+          const {
+            'self_left',
+            'removed_by_admin',
+            'chat_deleted',
+            'channel_banned',
+          }.contains(frame.payload['reason'])) {
+        _closeRemovedChat();
+        return;
+      }
+      if (frame.type == 'read' &&
+          !widget.chat.isChannel &&
+          frame.payload['user_id'] is String &&
+          (frame.payload['user_id'] as String).isNotEmpty &&
+          frame.payload['seq'] is int) {
+        final seq = frame.payload['seq'] as int;
+        if (seq > _readByOthers) setState(() => _readByOthers = seq);
+        return;
+      }
+      if (frame.type == 'chat.updated') {
+        if (frame.payload['last_read_seq'] case final int seq)
+          _reads?.confirm(seq);
+        final role = frame.payload['my_role'];
+        final muted = frame.payload['muted'];
+        if (widget.chat.isChannel && frame.payload.containsKey('my_role')) {
+          _accessRevision++;
+          _setCanSend(
+            _restriction == null && (role == 'owner' || role == 'admin'),
+          );
+        }
+        if (muted is bool && _muted != muted) setState(() => _muted = muted);
+      }
+      if (frame.type == 'chat.updated' && frame.payload['cleared_seq'] is int) {
+        _clearThrough(frame.payload['cleared_seq'] as int);
+      }
+      final change = widget.api!.messageChange(
+        frame,
+        readByOthers: _readByOthers,
+      );
+      if (change == null || change.eventSeq <= (_eventCursor ?? -1)) return;
+      _realtimeChanges[change.eventSeq] = change;
+    } else {
+      return;
+    }
+    _processRealtime();
+  }
+
+  void _processRealtime() {
+    if (_leaving || !_historyReady || _loadingHistory || _syncing) return;
+    _applyQueuedChanges();
+    if (_syncRequested || _realtimeChanges.isNotEmpty)
+      unawaited(_syncHistory());
+  }
+
+  void _applyQueuedChanges({bool allowGaps = false}) {
+    final changes = <ChatMessageChange>[];
+    while (_realtimeChanges.isNotEmpty) {
+      final eventSeq = _realtimeChanges.firstKey()!;
+      final cursor = _eventCursor;
+      if (cursor != null && eventSeq <= cursor) {
+        _realtimeChanges.remove(eventSeq);
+        continue;
+      }
+      if (!allowGaps && (cursor == null || eventSeq > cursor + 1)) break;
+      changes.add(_realtimeChanges.remove(eventSeq)!);
+      _eventCursor = eventSeq;
+    }
+    _mergeChanges(changes);
+    if (changes.isNotEmpty && !allowGaps) _scheduleSave();
+  }
+
+  void _mergeChanges(List<ChatMessageChange> changes) {
+    if (changes.isEmpty || _leaving) return;
+    setState(() {
+      for (final change in changes) {
+        final index = _messages.indexWhere(
+          (message) => message.serverId == change.id,
+        );
+        final message = change.message;
+        if (message == null) {
+          _deletedIds.add(change.id);
+          _laterChanges.remove(change.id);
+          if (index >= 0) _messages.removeAt(index);
+          _messageKeys.remove(change.id);
+        } else if (_isVisible(message)) {
+          if (index >= 0) {
+            if ((_messages[index].serverEventSeq ?? -1) < change.eventSeq) {
+              _messages[index] = message;
+            }
+          } else if (_hasNewer &&
+              message.serverSeq! > (_messages.lastOrNull?.serverSeq ?? 0)) {
+            // A live tail must not bridge unseen pages or advance the read cursor.
+            if ((_laterChanges[change.id]?.eventSeq ?? -1) < change.eventSeq) {
+              _laterChanges[change.id] = change;
+            }
+          } else if (!_hasOlder ||
+              message.serverSeq! >= (_messages.firstOrNull?.serverSeq ?? 0)) {
+            _messages.add(message);
+          }
+        }
+      }
+      _messages.sort((a, b) => a.serverSeq!.compareTo(b.serverSeq!));
+    });
+  }
+
+  Future<void> _syncHistory() async {
+    _syncing = true;
+    _syncRequested = false;
+    try {
+      final server = widget.api!;
+      final chatId = widget.chat.serverId!;
+      if (_eventCursor != null && _changeFeedAvailable) {
+        try {
+          bool hasMore;
+          do {
+            final since = _eventCursor!;
+            final page = await server.changes(
+              chatId,
+              since: since,
+              readByOthers: _readByOthers,
+            );
+            if (!mounted || _leaving) return;
+            final changes =
+                page.items.where((event) => event.eventSeq > since).toList()
+                  ..sort((a, b) => a.eventSeq.compareTo(b.eventSeq));
+            _mergeChanges(changes);
+            _eventCursor = changes.lastOrNull?.eventSeq ?? since;
+            if (changes.isNotEmpty) {
+              _restoredHistory = false;
+              _scheduleSave();
+            }
+            hasMore = page.hasMore && _eventCursor! > since;
+          } while (hasMore);
+          return;
+        } on VibicProblem catch (error) {
+          if (error.status != 404 && error.status != 405 && error.status != 501)
+            rethrow;
+          if (error.status == 404) {
+            await _verifyAccess();
+            return;
+          }
+          _changeFeedAvailable = false;
+        }
+      }
+      if (!_hasNewer) {
+        await _syncWithHistory(server, chatId);
+        if (mounted && !_leaving) _applyQueuedChanges(allowGaps: true);
+      }
+    } on VibicProblem {
+      // The next reconnect or periodic sync retries from the last known event.
+    } finally {
+      _syncing = false;
+      if (mounted && !_leaving) {
+        _scheduleMeasure();
+        if (_fillNextPage) WidgetsBinding.instance.ensureVisualUpdate();
+        _applyQueuedChanges();
+        // Show received frames even if the HTTP catch-up is temporarily
+        // unavailable. Keep the cursor unchanged across unresolved gaps.
+        _mergeChanges(_realtimeChanges.values.toList());
+        if (_syncRequested) _processRealtime();
+      }
+    }
+  }
+
+  Future<void> _syncWithHistory(ChatApi server, String chatId) async {
+    var after = _messages.lastOrNull?.serverSeq;
+    bool hasNewer;
+    do {
+      final page = await server.history(
+        chatId,
+        after: after,
+        readByOthers: _readByOthers,
+      );
+      if (!mounted || _leaving) return;
+      if (after == null) _hasOlder = page.hasOlder;
+      _mergeChanges([
+        for (final message in page.messages)
+          ChatMessageChange(
+            message.serverId!,
+            message.serverEventSeq ?? 0,
+            message,
+          ),
+      ]);
+      final next = page.messages.lastOrNull?.serverSeq;
+      hasNewer = page.hasNewer && next != null && next > (after ?? -1);
+      after = next;
+    } while (hasNewer);
   }
 
   void _scrollToLatest() {
     if (!mounted || !_scroll.hasClients) return;
     final position = _scroll.position;
-    if (position.hasContentDimensions &&
-        position.pixels != position.minScrollExtent) {
+    if (!position.hasContentDimensions) return;
+    final latest = _openingSeq == null
+        ? position.minScrollExtent
+        : position.maxScrollExtent;
+    if (position.pixels != latest) {
       if (MediaQuery.disableAnimationsOf(context)) {
-        position.jumpTo(position.minScrollExtent);
+        position.jumpTo(latest);
         return;
       }
       position.animateTo(
-        position.minScrollExtent,
+        latest,
         duration: const Duration(milliseconds: 180),
         curve: Curves.easeOutCubic,
       );
@@ -187,6 +758,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
   }
 
   void _send() {
+    if (!_canSend) return;
     final text = _draft.text.trim();
     if (text.isEmpty) return;
     if (widget.api != null) {
@@ -202,7 +774,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
   }
 
   Future<void> _sendToServer(String text) async {
-    if (_sending || _loadingHistory) return;
+    if (!_canSend || _sending || _loadingHistory) return;
     if (text.runes.length > 4096) {
       _showError('Сообщение должно содержать не больше 4096 символов.');
       return;
@@ -218,9 +790,18 @@ class _ConversationScreenState extends State<ConversationScreen> {
         _pendingId!,
         {'type': 'text', 'content': text},
       );
-      if (!mounted) return;
-      if (!_messages.any((previous) => previous.serverId == message.serverId)) {
-        _append(message);
+      if (!mounted || _leaving) return;
+      if (_isVisible(message) &&
+          !_messages.any((previous) => previous.serverId == message.serverId)) {
+        if (_hasNewer) {
+          _laterChanges[message.serverId!] = ChatMessageChange(
+            message.serverId!,
+            message.serverEventSeq ?? 0,
+            message,
+          );
+        } else {
+          _append(message);
+        }
       }
       _draft.clear();
       _pendingText = null;
@@ -234,7 +815,12 @@ class _ConversationScreenState extends State<ConversationScreen> {
 
   void _append(PreviewMessage message) {
     if (!mounted) return;
-    setState(() => _messages.add(message));
+    setState(() {
+      _messages.add(message);
+      if (widget.api != null) {
+        _messages.sort((a, b) => a.serverSeq!.compareTo(b.serverSeq!));
+      }
+    });
     widget.onSend(message);
     WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToLatest());
   }
@@ -253,27 +839,38 @@ class _ConversationScreenState extends State<ConversationScreen> {
   void _openProfile() {
     FocusScope.of(context).unfocus();
     unawaited(_playback.pause());
+    final history = List<PreviewMessage>.unmodifiable(_messages);
     Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => ContactProfileScreen(
-          chat: widget.chat,
-          messages: List.unmodifiable(_messages),
-          contactAdded: _contactPreferences.added,
-          muted: _muted,
-          loadMedia: widget.api?.mediaUrl,
-          onContactChanged: widget.api == null
-              ? (value) => _contactPreferences.added = value
-              : null,
-          onMuteChanged: (value) async {
-            await widget.api?.setMuted(widget.chat.serverId!, value);
-            _muted = value;
-            _contactPreferences.muted = value;
-          },
-          onFindMessage: (index) {
-            WidgetsBinding.instance.addPostFrameCallback(
-              (_) => unawaited(_showMessage(index)),
-            );
-          },
+        builder: (_) => ValueListenableBuilder<bool>(
+          valueListenable: _online,
+          builder: (_, online, _) => ContactProfileScreen(
+            online: online,
+            chat: widget.chat,
+            messages: history,
+            contactAdded: _contactPreferences.added,
+            muted: _muted,
+            loadMedia: widget.api?.mediaUrl,
+            onContactChanged: widget.api == null
+                ? (value) => _contactPreferences.added = value
+                : null,
+            onMuteChanged: (value) async {
+              await widget.api?.setMuted(widget.chat.serverId!, value);
+              _muted = value;
+              _contactPreferences.muted = value;
+            },
+            onFindMessage: (index) {
+              final selected = history[index];
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                final currentIndex = _messages.indexWhere(
+                  (message) => selected.serverId == null
+                      ? identical(message, selected)
+                      : message.serverId == selected.serverId,
+                );
+                unawaited(_showMessage(currentIndex));
+              });
+            },
+          ),
         ),
       ),
     );
@@ -338,9 +935,13 @@ class _ConversationScreenState extends State<ConversationScreen> {
 
   @override
   void dispose() {
+    unawaited(_realtimeSubscription?.cancel());
+    _saveTimer?.cancel();
+    _reads?.close(flush: false);
     _lifecycle.dispose();
     _recorder.dispose();
     _playback.dispose();
+    _online.dispose();
     _draft.dispose();
     _scroll.dispose();
     super.dispose();
@@ -353,9 +954,10 @@ class _ConversationScreenState extends State<ConversationScreen> {
   );
 
   Widget _buildConversation(BuildContext context) {
+    ModalRoute.isCurrentOf(context);
     final colors = VibicPalette.of(context);
     final server = widget.api;
-    final canSend = widget.chat.canSend;
+    final canSend = _canSend;
     final keyboardInset = MediaQuery.viewInsetsOf(context).bottom;
     final keyboardTarget = KeyboardTarget.maybeOf(context);
     final closedBottom =
@@ -369,6 +971,18 @@ class _ConversationScreenState extends State<ConversationScreen> {
           ? const SizedBox.shrink()
           : _Composer(
               controller: _draft,
+              onTyping: (text) {
+                if (_leaving ||
+                    !canSend ||
+                    widget.chat.isChannel ||
+                    server?.realtime == null ||
+                    text.trim().isEmpty ||
+                    ModalRoute.isCurrentOf(context) != true ||
+                    WidgetsBinding.instance.lifecycleState !=
+                        AppLifecycleState.resumed)
+                  return;
+                server!.realtime!.typing(widget.chat.serverId!);
+              },
               onSend: _send,
               onStartRecording: _startRecording,
               recorder: _recorder,
@@ -421,6 +1035,11 @@ class _ConversationScreenState extends State<ConversationScreen> {
     return PopScope(
       canPop: !recording,
       onPopInvokedWithResult: (didPop, _) {
+        if (didPop) {
+          if (_saveTimer != null) _persistWindow();
+          _leaving = true;
+          _reads?.close(flush: true);
+        }
         if (!didPop && recording) unawaited(_recorder.finish(send: false));
       },
       child: ScreenFrame(
@@ -436,14 +1055,18 @@ class _ConversationScreenState extends State<ConversationScreen> {
                 duration: MediaQuery.disableAnimationsOf(context)
                     ? Duration.zero
                     : const Duration(milliseconds: 160),
-                child: _ConversationHeader(
-                  widget.chat,
-                  onOpenProfile: widget.chat.type == ChatType.personal
-                      ? _openProfile
-                      : null,
-                  onRefresh: server == null ? null : _loadHistory,
-                  refreshing: _loadingHistory || _sending,
-                  loadMedia: server?.mediaUrl,
+                child: ValueListenableBuilder<bool>(
+                  valueListenable: _online,
+                  builder: (_, online, _) => _ConversationHeader(
+                    widget.chat,
+                    online: online,
+                    onOpenProfile: widget.chat.type == ChatType.personal
+                        ? _openProfile
+                        : null,
+                    onRefresh: server == null ? null : _loadHistory,
+                    refreshing: _loadingHistory || _sending,
+                    loadMedia: server?.mediaUrl,
+                  ),
                 ),
               ),
             ),
@@ -505,6 +1128,8 @@ class _ConversationScreenState extends State<ConversationScreen> {
   }
 
   Widget _history(VibicPalette colors, double composerInset) {
+    _composerInset = composerInset;
+    _scheduleMeasure();
     final error = _historyError;
     if (_messages.isEmpty && _loadingHistory) {
       return const Center(child: CircularProgressIndicator());
@@ -520,64 +1145,120 @@ class _ConversationScreenState extends State<ConversationScreen> {
         ),
       );
     }
-    return ListView(
-      controller: _scroll,
-      reverse: true,
-      physics: const _HistoryScrollPhysics(),
-      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.manual,
-      padding: EdgeInsets.fromLTRB(16, 23, 16, 10 + composerInset),
-      children: [
-        for (var index = _messages.length - 1; index >= 0; index--) ...[
+    final opening = _openingSeq;
+    final split = opening == null
+        ? _messages.length
+        : _messages.indexWhere((m) => m.serverSeq! >= opening);
+    final pivot = split < 0 ? _messages.length : split;
+    List<Widget> rows(int index, {required bool reverse}) {
+      final row = Padding(
+        key: _messageKeys.putIfAbsent(
+          _messages[index].serverId ?? index,
+          GlobalKey.new,
+        ),
+        padding: EdgeInsets.only(bottom: _messageSpacing(index)),
+        child: _MessageBubble(
+          _messages[index],
+          receipt: _receipt(_messages[index]),
+          onActions: () => _actions(index),
+          playback: _playback,
+          onOpenPhoto: () => _openPhoto(_messages[index]),
+          loadMedia: widget.api?.mediaUrl,
+        ),
+      );
+      final result = <Widget>[
+        if (_messages[index].createdAt case final date?
+            when index == 0 ||
+                !DateUtils.isSameDay(date, _messages[index - 1].createdAt))
           Padding(
-            key: _messageKeys.putIfAbsent(
-              _messages[index].serverId ?? index,
-              GlobalKey.new,
-            ),
-            padding: EdgeInsets.only(bottom: _messageSpacing(index)),
-            child: _MessageBubble(
-              _messages[index],
-              onActions: () => _actions(index),
-              playback: _playback,
-              onOpenPhoto: () => _openPhoto(_messages[index]),
-              loadMedia: widget.api?.mediaUrl,
-            ),
-          ),
-          if (_messages[index].createdAt case final date?
-              when index == 0 ||
-                  !DateUtils.isSameDay(date, _messages[index - 1].createdAt))
-            Padding(
-              padding: const EdgeInsets.fromLTRB(0, 0, 0, 18),
-              child: Text(
-                _dateLabel(date),
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  fontSize: 12,
-                  color: colors[VibicColor.mutedText],
-                ),
-              ),
-            ),
-        ],
-        if (_hasOlder)
-          Center(
-            child: TextButton(
-              onPressed: _loadingHistory || _sending
-                  ? null
-                  : () => _loadHistory(older: true),
-              child: const Text('Загрузить предыдущие сообщения'),
-            ),
-          ),
-        if (widget.api == null) const SizedBox(height: 48),
-        if (widget.api == null)
-          Center(
+            padding: const EdgeInsets.fromLTRB(0, 0, 0, 18),
             child: Text(
-              'Сегодня, 19 ноября',
+              _dateLabel(date),
+              textAlign: TextAlign.center,
               style: TextStyle(
                 fontSize: 12,
                 color: colors[VibicColor.mutedText],
               ),
             ),
           ),
-      ],
+
+        row,
+      ];
+      return reverse ? result.reversed.toList() : result;
+    }
+
+    final previous = [
+      for (var index = pivot - 1; index >= 0; index--)
+        ...rows(index, reverse: true),
+      if (_hasOlder)
+        Center(
+          child: TextButton(
+            onPressed: _loadingHistory || _sending
+                ? null
+                : () => _loadHistory(older: true),
+            child: const Text('Загрузить предыдущие сообщения'),
+          ),
+        ),
+      if (widget.api == null) const SizedBox(height: 48),
+      if (widget.api == null)
+        Center(
+          child: Text(
+            'Сегодня, 19 ноября',
+            style: TextStyle(fontSize: 12, color: colors[VibicColor.mutedText]),
+          ),
+        ),
+    ];
+    if (opening != null) {
+      // Slivers before the center grow upwards. Prepending older messages
+      // therefore leaves the first unread row exactly where the user saw it.
+      return CustomScrollView(
+        key: _viewportKey,
+        controller: _scroll,
+        center: _unreadAnchor,
+        slivers: [
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(16, 23, 16, 0),
+            sliver: SliverList.list(children: previous),
+          ),
+          SliverPadding(
+            key: _unreadAnchor,
+            padding: EdgeInsets.fromLTRB(16, 0, 16, 10 + composerInset),
+            sliver: SliverList.list(
+              children: [
+                for (var index = pivot; index < _messages.length; index++)
+                  ...rows(index, reverse: false),
+              ],
+            ),
+          ),
+        ],
+      );
+    }
+    return ListView(
+      key: _viewportKey,
+      controller: _scroll,
+      reverse: true,
+      physics: const _HistoryScrollPhysics(),
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.manual,
+      padding: EdgeInsets.fromLTRB(16, 23, 16, 10 + composerInset),
+      children: previous,
+    );
+  }
+
+  Widget? _receipt(PreviewMessage message) {
+    if (!message.outgoing || widget.chat.isChannel) return null;
+    final seq = message.serverSeq;
+    final read = message.read || (seq != null && seq <= _readByOthers);
+    if (!read && (seq == null || message.serverId == null)) return null;
+    return Padding(
+      padding: const EdgeInsets.only(left: 4),
+      child: Semantics(
+        label: read ? 'Прочитано' : 'Отправлено',
+        child: AssetIcon(
+          read ? 'checkcheck' : 'account-check',
+          14,
+          tint: VibicPalette.of(context)[VibicColor.readIcon],
+        ),
+      ),
     );
   }
 
@@ -649,6 +1330,7 @@ class _HistoryScrollPhysics extends ScrollPhysics {
 class _ConversationHeader extends StatelessWidget {
   const _ConversationHeader(
     this.chat, {
+    required this.online,
     required this.onOpenProfile,
     required this.onRefresh,
     required this.refreshing,
@@ -656,6 +1338,7 @@ class _ConversationHeader extends StatelessWidget {
   });
 
   final PreviewChat chat;
+  final bool online;
   final VoidCallback? onOpenProfile;
   final VoidCallback? onRefresh;
   final bool refreshing;
@@ -705,7 +1388,7 @@ class _ConversationHeader extends StatelessWidget {
                             color: colors[VibicColor.text],
                           ),
                         ),
-                        if (chat.online)
+                        if (online)
                           Text(
                             'в сети',
                             style: TextStyle(
@@ -766,6 +1449,7 @@ class _Composer extends StatelessWidget {
   const _Composer({
     required this.controller,
     required this.onSend,
+    required this.onTyping,
     required this.onStartRecording,
     required this.recorder,
     required this.textOnly,
@@ -774,6 +1458,7 @@ class _Composer extends StatelessWidget {
   static const fontSize = 16.0;
 
   final TextEditingController controller;
+  final ValueChanged<String> onTyping;
   final VoidCallback onSend;
   final void Function(MessageType, {required bool handsFree}) onStartRecording;
   final ChatRecorder recorder;
@@ -808,6 +1493,7 @@ class _Composer extends StatelessWidget {
               child: TextField(
                 controller: controller,
                 readOnly: sending,
+                onChanged: onTyping,
                 textInputAction: TextInputAction.send,
                 onEditingComplete: sending ? null : onSend,
                 style: const TextStyle(fontSize: fontSize, height: 1.25),
@@ -923,10 +1609,12 @@ class _MessageBubble extends StatelessWidget {
   const _MessageBubble(
     this.message, {
     required this.onActions,
+    required this.receipt,
     required this.playback,
     required this.onOpenPhoto,
     this.loadMedia,
   });
+  final Widget? receipt;
   final VoidCallback onActions;
   final ChatPlayback playback;
   final VoidCallback onOpenPhoto;
@@ -946,16 +1634,21 @@ class _MessageBubble extends StatelessWidget {
             child: _PhotoMessage(
               message,
               onTap: onOpenPhoto,
+              receipt: receipt,
               loadMedia: loadMedia,
             ),
           ),
           MessageType.voice => SizedBox(
             width: math.min(229, constraints.maxWidth),
-            child: _VoiceMessage(message, playback),
+            child: _VoiceMessage(message, playback, receipt),
           ),
           MessageType.videoNote => SizedBox(
             width: math.min(226, constraints.maxWidth),
-            child: VideoNoteBubble(message: message, playback: playback),
+            child: VideoNoteBubble(
+              message: message,
+              playback: playback,
+              receipt: receipt,
+            ),
           ),
           MessageType.text => Container(
             width: message.bubbleWidth,
@@ -994,13 +1687,7 @@ class _MessageBubble extends StatelessWidget {
                     mainAxisAlignment: MainAxisAlignment.end,
                     children: [
                       _Timestamp(message.time, outgoing: message.outgoing),
-                      if (message.read) ...[
-                        const SizedBox(width: 4),
-                        Semantics(
-                          label: 'Прочитано',
-                          child: const AssetIcon('checkcheck', 14),
-                        ),
-                      ],
+                      ?receipt,
                     ],
                   ),
                 ],
@@ -1061,7 +1748,13 @@ class _Timestamp extends StatelessWidget {
 }
 
 class _PhotoMessage extends StatelessWidget {
-  const _PhotoMessage(this.message, {required this.onTap, this.loadMedia});
+  const _PhotoMessage(
+    this.message, {
+    required this.onTap,
+    this.loadMedia,
+    this.receipt,
+  });
+  final Widget? receipt;
 
   final PreviewMessage message;
   final VoidCallback onTap;
@@ -1110,7 +1803,13 @@ class _PhotoMessage extends StatelessWidget {
                     horizontal: 10,
                     vertical: 3,
                   ),
-                  child: _Timestamp(message.time, onPhoto: true),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      _Timestamp(message.time, onPhoto: true),
+                      ?receipt,
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -1122,7 +1821,8 @@ class _PhotoMessage extends StatelessWidget {
 }
 
 class _VoiceMessage extends StatelessWidget {
-  const _VoiceMessage(this.message, this.playback);
+  const _VoiceMessage(this.message, this.playback, this.receipt);
+  final Widget? receipt;
 
   final PreviewMessage message;
   final ChatPlayback playback;
@@ -1242,7 +1942,10 @@ class _VoiceMessage extends StatelessWidget {
               alignment: Alignment.bottomRight,
               child: Padding(
                 padding: const EdgeInsets.only(top: 28),
-                child: _Timestamp(message.time),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [_Timestamp(message.time), ?receipt],
+                ),
               ),
             ),
           ],
