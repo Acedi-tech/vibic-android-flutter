@@ -392,18 +392,32 @@ class _ChatsScreenState extends State<ChatsScreen> {
     PreviewMessage message,
   ) async {
     final requestId = const Uuid().v4();
+    final session = server.api.activeSession;
     Future<void> forward() async {
+      if (!mounted || session == null || session != server.api.activeSession)
+        return;
       try {
+        // The recipient picker or a retry may outlive the right to send.
+        final current = await server.getChat(destination.serverId!);
+        if (!mounted || session != server.api.activeSession) return;
+        if (!current.canSend ||
+            current.peerId != destination.peerId ||
+            current.type != destination.type ||
+            current.isChannel != destination.isChannel) {
+          throw const VibicProblem('Отправка сообщений в этот чат недоступна.');
+        }
         await server.send(destination.serverId!, requestId, {
           'forward_from_message_id': message.serverId!,
         });
-        if (mounted) _openChat(destination);
+        if (mounted && session == server.api.activeSession) _openChat(current);
       } on VibicProblem catch (error) {
-        if (!mounted) return;
+        if (!mounted || session != server.api.activeSession) return;
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(error.message),
-            action: SnackBarAction(label: 'Повторить', onPressed: forward),
+            action: error.connectionFailed || (error.status ?? 0) >= 500
+                ? SnackBarAction(label: 'Повторить', onPressed: forward)
+                : null,
           ),
         );
       }

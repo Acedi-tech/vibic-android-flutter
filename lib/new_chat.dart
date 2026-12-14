@@ -100,7 +100,7 @@ class _NewChatScreenState extends State<NewChatScreen> {
       final matches = await api.search(query);
       if (!mounted) return;
       setState(() {
-        _remotePeople = matches.map(userPreview).toList();
+        _remotePeople = matches;
         _searched = true;
       });
     });

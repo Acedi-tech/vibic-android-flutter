@@ -95,6 +95,7 @@ void main() {
             return _json({
               'id': 'private-chat',
               'type': 'private',
+              'block': 'none',
               'peer': {'id': 'friend', 'first_name': 'Имя в Vibic'},
             }, 201);
           case 'GET /v2/chats/private-chat/messages':

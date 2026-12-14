@@ -72,6 +72,407 @@ class _Channel extends ChatApi {
 void main() {
   final binding = TestWidgetsFlutterBinding.ensureInitialized();
 
+  void mockPhonePermission() {
+    const channel = MethodChannel('flutter_contacts');
+    binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      channel,
+      (_) async => 'notDetermined',
+    );
+    addTearDown(
+      () => binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        channel,
+        null,
+      ),
+    );
+  }
+
+  group('People and conversations', () {
+    const person = {'id': 'friend', 'first_name': 'Борис', 'username': 'boris'};
+    const private = {
+      'id': 'chat',
+      'type': 'private',
+      'peer': person,
+      'block': 'none',
+    };
+    const created = {'id': 'group', 'type': 'group', 'name': 'Команда'};
+    final fails = throwsA(isA<VibicProblem>());
+
+    test(
+      'username lookup rejects unrelated, duplicate and malformed people',
+      () async {
+        final good = {
+          'items': [person],
+          'next_cursor': null,
+        };
+        Object reply = good;
+        final chats = ChatApi(
+          await _session((r) async {
+            expect(r.url.path, '/v2/users/search');
+            expect(r.url.queryParameters, {'username': 'Bor'});
+            return _json(reply);
+          }),
+        );
+        expect((await chats.search(' @Bor ')).single.peerId, 'friend');
+        for (final bad in [
+          {},
+          {'items': [], 'next_cursor': 'extra'},
+          {
+            'items': [null],
+          },
+          {
+            'items': [person, person],
+          },
+          {
+            'items': List.generate(21, (i) => {...person, 'id': 'user-$i'}),
+          },
+          for (final change in <VibicJson>[
+            {'id': '../me'},
+            {'first_name': false},
+            {'is_service': true},
+            {'deleted': true},
+            {'username': 'alice'},
+            {
+              'avatar': {'id': 5},
+            },
+            {'presence': 'invalid'},
+          ])
+            {
+              'items': [
+                {...person, ...change},
+              ],
+            },
+        ]) {
+          reply = bad;
+          await expectLater(chats.search('@Bor'), fails);
+        }
+      },
+    );
+
+    test('phone lookup keeps the number out of URLs and validates the recipient before opening', () async {
+      var calls = 0;
+      Object reply = person;
+      final chats = ChatApi(
+        await _session((r) async {
+          expect(r.method, 'POST');
+          expect(r.url.hasQuery, isFalse);
+          calls++;
+          if (r.url.path == '/v2/users/lookup') {
+            expect(jsonDecode(r.body), {'phone': '+79991234567'});
+            return _json(reply);
+          }
+          expect(r.url.path, '/v2/chats/private');
+          expect(jsonDecode(r.body), {'user_id': 'friend'});
+          return _json(private);
+        }),
+      );
+      await expectLater(chats.openByPhone('abc'), fails);
+      await expectLater(chats.openPrivate('../me'), fails);
+      expect(calls, 0);
+      expect((await chats.openByPhone('8 (999) 123-45-67')).serverId, 'chat');
+      reply = {...person, 'id': null};
+      await expectLater(chats.openByPhone('+79991234567'), fails);
+      expect(calls, 3);
+    });
+
+    test('private chat must match the selected person and explicitly allow replies', () async {
+      Object reply = private;
+      final chats = ChatApi(await _session((_) async => _json(reply)));
+      expect((await chats.openPrivate('friend')).canSend, isTrue);
+      for (final value in ['by_me', 'by_peer', 'unknown', null]) {
+        reply = {...private, 'block': value};
+        expect((await chats.openPrivate('friend')).canSend, isFalse);
+      }
+      reply = {
+        ...private,
+        'peer': {...person, 'is_blocked_by_me': true},
+      };
+      expect((await chats.openPrivate('friend')).canSend, isFalse);
+      for (final bad in [
+        {
+          ...private,
+          'peer': {'id': 'other'},
+        },
+        {...private, 'type': 'group'},
+        {...private, 'id': 'x/y'},
+        {...private, 'peer': 4},
+      ]) {
+        reply = bad;
+        await expectLater(chats.openPrivate('friend'), fails);
+      }
+    });
+
+    test('group creation distinguishes skipped invitations from an incomplete receipt', () async {
+      const sent = {'user_id': 'a', 'result': 'sent', 'reason': null};
+      const skipped = {
+        'user_id': 'b',
+        'result': 'skipped',
+        'reason': 'blocked',
+      };
+      Object? invites = [skipped, sent];
+      var calls = 0;
+      final chats = ChatApi(
+        await _session((r) async {
+          calls++;
+          expect(r.url.path, '/v2/chats/group');
+          expect(jsonDecode(utf8.decode(r.bodyBytes)), {
+            'name': 'Команда',
+            'invite_user_ids': ['a', 'b'],
+          });
+          return _json({'chat': created, 'invites': invites});
+        }),
+      );
+      create() => chats.createGroup(
+        name: ' Команда ',
+        description: ' ',
+        invitees: ['a', 'b'],
+      );
+      expect((await create()).skipped, 1);
+      final incomplete = [
+        null,
+        [sent],
+        [sent, sent],
+        [sent, false],
+        [
+          sent,
+          {...skipped, 'user_id': 'stranger'},
+        ],
+        [
+          sent,
+          {...skipped, 'result': 'pending'},
+        ],
+        [
+          sent,
+          {...skipped, 'reason': 'new_reason'},
+        ],
+      ];
+      for (final bad in incomplete) {
+        invites = bad;
+        final result = await create();
+        expect(result.chat.serverId, 'group');
+        expect(result.skipped, isNull);
+      }
+      expect(calls, 1 + incomplete.length);
+    });
+
+    test('invalid create requests are rejected before POST and returned chat type and owner are checked', () async {
+      var calls = 0;
+      const channel = {
+        'id': 'channel',
+        'name': 'Test',
+        'username': 'test_1',
+        'type': 'channel',
+        'my_role': 'owner',
+      };
+      Object reply = channel;
+      final chats = ChatApi(
+        await _session((r) async {
+          calls++;
+          if (r.url.path == '/v2/chats/channel') {
+            expect(jsonDecode(r.body), {'name': 'Test', 'username': 'test_1'});
+          }
+          return _json(reply);
+        }),
+      );
+      for (final ids in [
+        ['a', 'a'],
+        ['..'],
+        ['mock-user'],
+        List.generate(51, (i) => 'id-$i'),
+      ]) {
+        await expectLater(
+          chats.createGroup(name: 'Test', description: '', invitees: ids),
+          fails,
+        );
+      }
+      create({
+        String name = ' Test ',
+        String username = 'Test_1',
+        String description = '',
+      }) => chats.createChannel(
+        name: name,
+        username: username,
+        description: description,
+      );
+      await expectLater(create(username: '123ab'), fails);
+      await expectLater(create(name: ' '), fails);
+      await expectLater(create(name: 'a' * 129), fails);
+      await expectLater(create(description: 'Я' * 256), fails);
+      expect(calls, 0);
+      expect((await create()).canSend, isTrue);
+      for (final bad in [
+        created,
+        {...channel, 'my_role': 'subscriber'},
+        {...channel, 'username': 'other'},
+      ]) {
+        reply = bad;
+        await expectLater(create(), fails);
+      }
+      reply = {'chat': channel, 'invites': []};
+      await expectLater(
+        chats.createGroup(name: 'Test', description: '', invitees: []),
+        fails,
+      );
+      reply = {'chat': created, 'invites': []};
+      expect(
+        (await chats.createGroup(
+          name: 'Test',
+          description: '',
+          invitees: [],
+        )).skipped,
+        0,
+      );
+    });
+  });
+
+  testWidgets(
+    'blocked send hides the composer until new rights arrive and preserves the draft',
+    (tester) async {
+      var sends = 0;
+      final api = _Channel(
+        await _session((r) async {
+          expect(r.url.path, '/v2/chats/chat/messages');
+          if (r.method == 'POST') {
+            sends++;
+            return http.Response('{"code":"blocked_by_peer"}', 403);
+          }
+          return _json({
+            'items': [],
+            'has_more_before': false,
+            'has_more_after': false,
+          });
+        }),
+      );
+      addTearDown(() async {
+        await api.realtime.controller.close();
+        api.realtime.dispose();
+      });
+      PreviewChat person({bool allowed = true, String id = 'peer'}) =>
+          PreviewChat(
+            name: 'Борис',
+            preview: '',
+            time: '',
+            serverId: 'chat',
+            peerId: id,
+            canSend: allowed,
+          );
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: vibicTheme(
+            brightness: Brightness.dark,
+            palette: const VibicPalette.dark(),
+          ),
+          home: ConversationScreen(
+            chat: person(),
+            api: api,
+            sent: const [],
+            onSend: (_) => fail('Denied'),
+            onForward: (_) {},
+            pinnedIndices: [],
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final field = find.byType(TextField);
+      await tester.enterText(field, 'Черновик');
+      await tester.pump();
+      await tester.tap(find.byTooltip('Отправить'));
+      await tester.pumpAndSettle();
+      expect(sends, 1);
+      expect(field, findsNothing);
+      for (final next in [
+        person(allowed: false),
+        person(id: 'other'),
+        person(),
+      ]) {
+        api.realtime.controller.add(RefreshedChats([next]));
+        await tester.pumpAndSettle();
+        expect(
+          field,
+          next.canSend && next.peerId == 'peer' ? findsOneWidget : findsNothing,
+        );
+      }
+      expect(find.text('Черновик'), findsOneWidget);
+      expect(sends, 1);
+    },
+  );
+
+  testWidgets(
+    'forwarding rechecks a stale destination and excludes blocked chats',
+    (tester) async {
+      VibicJson contact(String id, String block) => {
+        'id': id,
+        'type': 'private',
+        'block': block,
+        'peer': {'id': 'user-$id', 'first_name': id},
+      };
+      mockPhonePermission();
+      var checks = 0;
+      var sends = 0;
+      final api = await _session((r) async {
+        if (r.method == 'POST') sends++;
+        switch (r.url.path) {
+          case '/v2/chats':
+            return _json({
+              'items': r.url.queryParameters.containsKey('type')
+                  ? []
+                  : [
+                      contact('Alice', 'none'),
+                      contact('Boris', 'none'),
+                      contact('Chris', 'by_me'),
+                    ],
+            });
+          case '/v2/chats/Alice/messages':
+            return _json({
+              'items': [
+                {
+                  'id': 'incoming',
+                  'seq': 1,
+                  'type': 'text',
+                  'content': 'Пересылаемый текст',
+                  'is_mine': false,
+                  'created_at': '2026-10-03T10:01:00Z',
+                },
+              ],
+              'has_more_before': false,
+            });
+          case '/v2/chats/Boris':
+            checks++;
+            return _json(contact('Boris', 'by_peer'));
+          default:
+            throw StateError(r.url.path);
+        }
+      });
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: vibicTheme(
+            brightness: Brightness.dark,
+            palette: const VibicPalette.dark(),
+          ),
+          home: ChatsScreen(api: api),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Chris'), findsOneWidget);
+      await tester.tap(find.text('Alice'));
+      await tester.pumpAndSettle();
+      await tester.longPress(find.text('Пересылаемый текст'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Переслать'));
+      await tester.pumpAndSettle();
+      expect(find.text('Chris'), findsNothing);
+      await tester.tap(find.text('Boris'));
+      await tester.pumpAndSettle();
+      expect(checks, 1);
+      expect(sends, 0);
+      expect(
+        find.text('Отправка сообщений в этот чат недоступна.'),
+        findsOneWidget,
+      );
+      expect(find.text('Повторить'), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
   testWidgets('V02 open channel follows role changes for this chat only', (
     tester,
   ) async {
@@ -177,7 +578,12 @@ void main() {
           case '/v2/media/avatar/complete':
             completes++;
             if (outcome == 'success' && completes == 2)
-              return _json({'id': 'avatar', 'kind': 'avatar', 'file_size': 3, 'blocked': false});
+              return _json({
+                'id': 'avatar',
+                'kind': 'avatar',
+                'file_size': 3,
+                'blocked': false,
+              });
             return http.Response(
               jsonEncode({
                 'code': outcome == 'other' ? 'conflict' : 'upload_incomplete',
@@ -212,17 +618,7 @@ void main() {
   testWidgets(
     'V03 unread badges preserve exact accessibility counts at the cap',
     (tester) async {
-      const channel = MethodChannel('flutter_contacts');
-      binding.defaultBinaryMessenger.setMockMethodCallHandler(
-        channel,
-        (_) async => 'notDetermined',
-      );
-      addTearDown(
-        () => binding.defaultBinaryMessenger.setMockMethodCallHandler(
-          channel,
-          null,
-        ),
-      );
+      mockPhonePermission();
       final api = await _session((request) async {
         expect(request.url.path, '/v2/chats');
         return _json({
@@ -302,17 +698,7 @@ void main() {
     testWidgets(
       '461:6 $platform loading, offline, retry, server error, empty and compose',
       (tester) async {
-        const channel = MethodChannel('flutter_contacts');
-        binding.defaultBinaryMessenger.setMockMethodCallHandler(
-          channel,
-          (_) async => 'notDetermined',
-        );
-        addTearDown(
-          () => binding.defaultBinaryMessenger.setMockMethodCallHandler(
-            channel,
-            null,
-          ),
-        );
+        mockPhonePermission();
         tester.view.devicePixelRatio = 1;
         tester.view.physicalSize = Size(
           platform == TargetPlatform.android ? 320 : 390,

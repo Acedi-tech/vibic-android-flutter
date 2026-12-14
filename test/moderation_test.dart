@@ -208,10 +208,12 @@ void main() {
     final responses = [
       {
         'type': 'private',
+        'block': 'none',
         'peer': {'id': alice, 'is_service': true},
       },
       {
         'type': 'private',
+        'block': 'none',
         'peer': {'id': alice, 'deleted': true},
       },
       {
@@ -221,6 +223,7 @@ void main() {
       },
       {
         'type': 'private',
+        'block': 'none',
         'peer': {'id': alice, 'deleted': false, 'is_service': false},
       },
     ];

@@ -315,15 +315,36 @@ class ChatApi {
     });
   }
 
-  Future<List<VibicJson>> search(String query) async {
-    if (normalizePhoneNumber(query) case final phone?) {
+  static const _invalidUser = VibicProblem(
+    'Сервер вернул неверные данные пользователя.',
+  );
+
+  PreviewChat _person(Object? row) {
+    if (row is! VibicJson) throw _invalidUser;
+    final id = row['id'], firstName = row['first_name'];
+    if (id is! String ||
+        !validResourceId(id) ||
+        firstName is! String ||
+        firstName.trim().isEmpty ||
+        (row['deleted'] ?? false) != false ||
+        (row['is_service'] ?? false) != false)
+      throw _invalidUser;
+    final person = _decodeChatData(() => userPreview(row));
+    if (person.avatarId != null && !validResourceId(person.avatarId!))
+      throw _invalidUser;
+    return person;
+  }
+
+  Future<List<PreviewChat>> search(String query) async {
+    final value = query.trim();
+    if (normalizePhoneNumber(value) case final phone?) {
       final user = await _lookupPhone(phone);
       return user == null ? [] : [user];
     }
-    final username = query.startsWith('@') ? query.substring(1) : query;
+    final username = value.startsWith('@') ? value.substring(1) : value;
     if (!_usernamePrefix.hasMatch(username)) {
       throw const VibicProblem(
-        'Введите номер телефона или начало ника от трёх символов.',
+        'Введите номер телефона или начало username от трёх символов.',
       );
     }
     final json = await api.authorized(
@@ -331,15 +352,25 @@ class ChatApi {
       '/users/search',
       query: {'username': username},
     );
-    return (json['items'] as List).cast<VibicJson>();
+    final rows = json['items'];
+    if (rows is! List || rows.length > 20 || json['next_cursor'] != null)
+      throw _invalidUser;
+    final seen = <String>{};
+    return rows.map((row) {
+      final person = _person(row);
+      if (!seen.add(person.peerId!) ||
+          person.username?.toLowerCase().startsWith(username.toLowerCase()) !=
+              true) {
+        throw _invalidUser;
+      }
+      return person;
+    }).toList();
   }
 
-  Future<VibicJson?> _lookupPhone(String phone) async {
+  Future<PreviewChat?> _lookupPhone(String phone) async {
     try {
-      return await api.authorized(
-        'POST',
-        '/users/lookup',
-        body: {'phone': phone},
+      return _person(
+        await api.authorized('POST', '/users/lookup', body: {'phone': phone}),
       );
     } on VibicProblem catch (error) {
       if (error.status == 404) return null;
@@ -348,16 +379,32 @@ class ChatApi {
   }
 
   Future<PreviewChat> openByPhone(String phone) async {
-    final user = await _lookupPhone(phone);
+    final number = normalizePhoneNumber(phone);
+    if (number == null) throw const VibicProblem('Проверьте номер телефона.');
+    final user = await _lookupPhone(number);
     if (user == null) {
       throw const VibicProblem('Пользователь Vibic по этому номеру не найден.');
     }
-    return openPrivate(user['id'] as String);
+    return openPrivate(user.peerId!);
   }
 
-  Future<PreviewChat> openPrivate(String userId) async => _chat(
-    await api.authorized('POST', '/chats/private', body: {'user_id': userId}),
-  );
+  Future<PreviewChat> openPrivate(String userId) async {
+    if (!validResourceId(userId)) throw _invalidUser;
+    final data = await api.authorized(
+      'POST',
+      '/chats/private',
+      body: {'user_id': userId},
+    );
+    final chat = _decodeChatData(() => _chat(data));
+    if (data['type'] != 'private' ||
+        chat.peerId != userId ||
+        !validResourceId(chat.serverId!)) {
+      throw const VibicProblem(
+        'Не удалось открыть чат с выбранным пользователем.',
+      );
+    }
+    return chat;
+  }
 
   Future<List<PreviewChat>> searchChannels(String query) async {
     final value = query.trim();
@@ -421,6 +468,8 @@ class ChatApi {
   Future<PreviewChat> resolveNotification(String chatId) => getChat(chatId);
 
   Future<PreviewChat> getChat(String chatId) async {
+    if (!validResourceId(chatId))
+      throw const VibicProblem('Не удалось открыть чат.');
     final json = await api.authorized(
       'GET',
       '/chats/${Uri.encodeComponent(chatId)}',
@@ -441,25 +490,89 @@ class ChatApi {
     return _decodeChatData(() => _chat(json));
   }
 
-  Future<({PreviewChat chat, int skipped})> createGroup({
+  void _validateDetails(String name, String description) {
+    if (name.isEmpty || name.runes.length > 128) {
+      throw const VibicProblem('Введите название от 1 до 128 символов.');
+    }
+    if (description.runes.length > 255) {
+      throw const VibicProblem(
+        'В описании должно быть не больше 255 символов.',
+      );
+    }
+  }
+
+  PreviewChat _createdChat(Object? row, {String? username}) {
+    const invalid = VibicProblem(
+      'Не удалось подтвердить создание. Проверьте список чатов.',
+    );
+    if (row is! VibicJson ||
+        row['type'] != (username == null ? 'group' : 'channel') ||
+        row['id'] is! String ||
+        !validResourceId(row['id'] as String) ||
+        row['name'] is! String ||
+        (row['name'] as String).trim().isEmpty ||
+        (username != null &&
+            (row['username'] != username || row['my_role'] != 'owner'))) {
+      throw invalid;
+    }
+    return _decodeChatData(() => _chat(row));
+  }
+
+  // A created group is still usable when the invite receipt is incomplete.
+  // Never encourage repeating the creation POST in that case.
+  int? _skippedInvites(Object? rows, Set<String> expected) {
+    if (rows is! List || rows.length != expected.length) return null;
+    var skipped = 0;
+    for (final row in rows) {
+      if (row is! VibicJson || !expected.remove(row['user_id'])) return null;
+      switch (row['result']) {
+        case 'sent':
+          if (row['reason'] != null) return null;
+        case 'skipped':
+          if (!const {
+            'blocked',
+            'no_private_chat',
+            'already_member',
+            'already_invited',
+          }.contains(row['reason']))
+            return null;
+          skipped++;
+        default:
+          return null;
+      }
+    }
+    return skipped;
+  }
+
+  Future<({PreviewChat chat, int? skipped})> createGroup({
     required String name,
     required String description,
     required List<String> invitees,
   }) async {
+    name = name.trim();
+    description = description.trim();
+    _validateDetails(name, description);
+    final ids = invitees.toSet();
+    if (invitees.length > 50 ||
+        ids.length != invitees.length ||
+        !ids.every(validResourceId) ||
+        ids.contains(api.activeSession?.account)) {
+      throw const VibicProblem(
+        'Проверьте список участников. Можно пригласить до 50 человек.',
+      );
+    }
     final result = await api.authorized(
       'POST',
       '/chats/group',
       body: {
         'name': name,
         if (description.isNotEmpty) 'description': description,
-        'invite_user_ids': invitees,
+        'invite_user_ids': ids.toList(),
       },
     );
-    final invites = (result['invites'] as List? ?? const [])
-        .whereType<VibicJson>();
     return (
-      chat: _chat(result['chat'] as VibicJson),
-      skipped: invites.where((invite) => invite['result'] == 'skipped').length,
+      chat: _createdChat(result['chat']),
+      skipped: _skippedInvites(result['invites'], ids),
     );
   }
 
@@ -467,8 +580,15 @@ class ChatApi {
     required String name,
     required String username,
     required String description,
-  }) async => _chat(
-    await api.authorized(
+  }) async {
+    name = name.trim();
+    description = description.trim();
+    _validateDetails(name, description);
+    username = username.trim().toLowerCase();
+    if (!RegExp(r'^[a-z_][a-z0-9_]{4,31}$').hasMatch(username)) {
+      throw const VibicProblem('Проверьте публичное имя вайба.');
+    }
+    final data = await api.authorized(
       'POST',
       '/chats/channel',
       body: {
@@ -476,8 +596,9 @@ class ChatApi {
         'username': username,
         if (description.isNotEmpty) 'description': description,
       },
-    ),
-  );
+    );
+    return _createdChat(data, username: username);
+  }
 
   Future<void> setMuted(String chatId, bool muted) async {
     await api.authorized(muted ? 'PUT' : 'DELETE', '/chats/$chatId/mute');
@@ -609,7 +730,14 @@ PreviewChat _chat(VibicJson json) {
     canSend:
         json['sanction'] == null &&
         switch (type) {
-          'private' => peer?['is_service'] != true && peer?['deleted'] != true,
+          'private' =>
+            json['block'] == 'none' &&
+                peer != null &&
+                peer['id'] is String &&
+                validResourceId(peer['id'] as String) &&
+                (peer['is_service'] ?? false) == false &&
+                (peer['deleted'] ?? false) == false &&
+                (peer['is_blocked_by_me'] ?? false) == false,
           'channel' => json['my_role'] == 'owner' || json['my_role'] == 'admin',
           'group' => true,
           _ => false,

@@ -87,6 +87,7 @@ void main() {
                     {
                       'id': 'chat-id',
                       'type': 'private',
+                      'block': 'none',
                       'peer': {'id': 'boris', 'first_name': 'Борис'},
                       'last_event_seq': 1,
                       'created_at': '2026-12-11T10:00:00Z',

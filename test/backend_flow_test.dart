@@ -92,6 +92,7 @@ void main() {
                 {
                   'id': 'chat-id',
                   'type': 'private',
+                  'block': 'none',
                   'peer': {'id': 'boris-id', 'first_name': 'Борис'},
                   'created_at': '2026-10-03T10:00:00Z',
                 },
@@ -124,6 +125,7 @@ void main() {
           return _json({
             'id': 'chat-id',
             'type': 'private',
+            'block': 'none',
             'peer': {
               'id': 'boris-id',
               'first_name': 'Борис',

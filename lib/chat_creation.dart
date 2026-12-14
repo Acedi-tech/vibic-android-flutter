@@ -195,10 +195,15 @@ class _ChatCreationScreenState extends State<ChatCreationScreen> {
           invitees: widget.invitees!,
         );
         chat = result.chat;
-        if (mounted && result.skipped > 0) {
+        final skipped = result.skipped;
+        if (mounted && skipped != 0) {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
-              content: Text('Не отправлено приглашений: ${result.skipped}'),
+              content: Text(
+                skipped == null
+                    ? 'Группа создана. Сервер не подтвердил результат приглашений.'
+                    : 'Не отправлено приглашений: $skipped',
+              ),
             ),
           );
         }

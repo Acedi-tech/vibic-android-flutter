@@ -431,7 +431,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
     }
     if (widget.chat.type == ChatType.personal &&
         chat.type == ChatType.personal) {
-      _setCanSend(chat.canSend);
+      _setCanSend(chat.canSend && chat.peerId == widget.chat.peerId);
     }
     if (widget.chat.isChannel && chat.isChannel) {
       if (chat.isGuest && !widget.chat.isGuest) {
@@ -807,6 +807,12 @@ class _ConversationScreenState extends State<ConversationScreen> {
       _pendingText = null;
       _pendingId = null;
     } on VibicProblem catch (error) {
+      if (!mounted || _leaving) return;
+      if (widget.chat.type == ChatType.personal &&
+          (error.code == 'blocked_by_me' || error.code == 'blocked_by_peer')) {
+        _accessRevision++;
+        _setCanSend(false);
+      }
       _showError(error.message);
     } finally {
       if (mounted) setState(() => _sending = false);
