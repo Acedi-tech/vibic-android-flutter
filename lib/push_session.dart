@@ -31,6 +31,8 @@ class PushSession {
   bool _ready = false;
   bool _started = false;
   bool _allowed = false;
+  Timer? _tokenRetry;
+  static const _retrySeconds = [1, 2, 4, 8];
   int _tokenVersion = 0;
   int _revision = 0;
   String? _lastOpened;
@@ -50,6 +52,7 @@ class PushSession {
       _subscriptions.addAll([
         device.rotations.listen((token) {
           if (_active && _allowed) {
+            _tokenRetry?.cancel();
             _tokenVersion++;
             unawaited(_enqueue(token, _revision));
           }
@@ -103,6 +106,7 @@ class PushSession {
 
   Future<void> refresh({bool? enabled, bool prompt = false}) async {
     if (!_active || !_ready || !api.secureTransport) return;
+    _tokenRetry?.cancel();
     final revision = ++_revision;
     if (enabled == false) _allowed = false;
     try {
@@ -117,12 +121,33 @@ class PushSession {
         await _enqueue(null, revision);
         return;
       }
-      final version = _tokenVersion;
-      final token = await device.token();
-      if (token != null && version == _tokenVersion)
-        await _enqueue(token, revision);
+      await _readToken(revision, _tokenVersion, 0);
     } on Exception {
       // Reconcile again on resume. A failed provider must not block chat.
+    }
+  }
+
+  // APNs registration can finish after iOS grants notification permission.
+  // A missing token is not a request to unregister the current device.
+  Future<void> _readToken(int revision, int version, int attempt) async {
+    bool current() =>
+        _active &&
+        _allowed &&
+        revision == _revision &&
+        version == _tokenVersion;
+    if (!current()) return;
+    try {
+      final token = await device.token();
+      if (!current()) return;
+      if (token != null) {
+        await _enqueue(token, revision);
+      } else if (attempt < _retrySeconds.length) {
+        _tokenRetry = Timer(Duration(seconds: _retrySeconds[attempt]), () {
+          unawaited(_readToken(revision, version, attempt + 1));
+        });
+      }
+    } on Exception {
+      // Provider errors can be reconciled on the next foreground refresh.
     }
   }
 
@@ -164,6 +189,7 @@ class PushSession {
   void dispose() {
     if (_closed) return;
     _closed = true;
+    _tokenRetry?.cancel();
     api.sessionExpired.removeListener(_onSessionChange);
     _registered = null;
     _lastOpened = null;

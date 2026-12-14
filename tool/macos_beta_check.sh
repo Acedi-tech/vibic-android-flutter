@@ -69,7 +69,13 @@ fi
 app=build/ios/iphonesimulator/Runner.app
 id="$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Info.plist")"
 xcrun simctl install "$booted" "$app"
-xcrun simctl launch "$booted" "$id" >/dev/null
+launch="$(xcrun simctl launch "$booted" "$id")"
+pid="${launch##* }"
+sleep 5
+if ! [[ "$pid" =~ ^[0-9]+$ ]] || ! kill -0 "$pid" 2>/dev/null; then
+  record "Simulator process did not stay alive for five seconds. Check local crash reports."
+  exit 5
+fi
 record "Simulator launched $id. Manually verify the login screen."
 if command -v maestro >/dev/null 2>&1 && [ "${VIBIC_SIGNED_OUT_TEST:-0}" = 1 ]; then
   maestro --device "$booted" test -e APP_ID="$id" .maestro/login_validation.yaml

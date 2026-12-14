@@ -9,6 +9,8 @@ on:
       - 'assets/**'
       - 'pubspec.*'
       - 'tool/macos_beta_check.sh'
+      - 'tool/*ios_bundle.py'
+      - 'test/**'
   workflow_dispatch:
 
 permissions:
@@ -16,7 +18,7 @@ permissions:
 
 concurrency:
   group: ios-beta-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   ios:
@@ -41,9 +43,17 @@ jobs:
         run: |
           flutter --version
           flutter pub get --enforce-lockfile
+      - name: Test iOS bundle checks
+        run: python3 -B tool/test_check_ios_bundle.py
       - name: Compile unsigned device release
+        id: device
         if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
         run: flutter build ios --release --no-codesign --no-pub
+      - name: Check device bundle against Xcode target
+        if: ${{ !cancelled() && steps.device.outcome == 'success' }}
+        run: |
+          bundle=$(xcodebuild -workspace ios/Runner.xcworkspace -scheme Runner -configuration Release -sdk iphoneos -showBuildSettings -json | python3 -c 'import json,sys; print(next(t["buildSettings"]["PRODUCT_BUNDLE_IDENTIFIER"] for t in json.load(sys.stdin) if t["target"]=="Runner"))')
+          python3 -B tool/check_ios_bundle.py build/ios/iphoneos/Runner.app --bundle-id "$bundle"
       - name: Compile and launch on a disposable iPhone simulator
         if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
         run: |

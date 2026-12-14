@@ -22,7 +22,8 @@ class _Device implements PushDevice {
   bool available = true;
   bool permission = true;
   bool prompted = false;
-  String current = 'test-one';
+  String? current = 'test-one';
+  int tokenReads = 0;
   Completer<String>? delayed;
   final reads = Completer<void>();
   VibicJson? initial;
@@ -40,6 +41,7 @@ class _Device implements PushDevice {
 
   @override
   Future<String?> token() async {
+    tokenReads++;
     if (!reads.isCompleted) reads.complete();
     return delayed == null ? current : await delayed!.future;
   }
@@ -86,16 +88,16 @@ class _Server {
           case 'GET /v2/me/settings':
             return json({'push_enabled': push, 'show_preview': false});
           case 'PUT /v2/me/push-token':
-            expect(req.headers['authorization'], 'Bearer mock');
+            expectSync(req.headers['authorization'], 'Bearer mock');
             final body = jsonDecode(req.body) as VibicJson;
-            expect(body.keys, unorderedEquals(['provider', 'token']));
-            expect(body['provider'], 'fcm');
+            expectSync(body.keys, unorderedEquals(['provider', 'token']));
+            expectSync(body['provider'], 'fcm');
             requests.add('PUT ${body['token']}');
             if (!started.isCompleted) started.complete();
             await put?.future;
             return http.Response('', status);
           case 'DELETE /v2/me/push-token':
-            expect(req.body, isEmpty);
+            expectSync(req.body, isEmpty);
             requests.add('DELETE');
             return http.Response('', 204);
           case 'GET /v2/chats/$_id':
@@ -203,6 +205,65 @@ void main() {
     expect(device.prompted, isFalse);
     expect(server.requests, isEmpty);
   });
+  testWidgets(
+    'APNs becomes ready without a second permission prompt or a relaunch',
+    (tester) async {
+      await setup();
+      device.current = null;
+      await session.start();
+      expect(server.requests, isEmpty);
+      await tester.pump(const Duration(seconds: 1));
+      expect(device.tokenReads, 2);
+      device.current = 'ready';
+      await tester.pump(const Duration(seconds: 2));
+      expect(server.requests, ['PUT ready']);
+      await tester.pump(const Duration(seconds: 20));
+      expect(device.tokenReads, 3);
+    },
+  );
+
+  testWidgets('missing APNs token stops retrying and does not unregister', (
+    tester,
+  ) async {
+    await setup();
+    device.current = null;
+    await session.start();
+    for (final seconds in [1, 2, 4, 8, 30]) {
+      await tester.pump(Duration(seconds: seconds));
+    }
+    expect(device.tokenReads, 5);
+    expect(server.requests, isEmpty);
+    device.current = 'after-resume';
+    await session.refresh();
+    expect(server.requests, ['PUT after-resume']);
+  });
+
+  for (final reason in ['disable', 'rotate', 'logout', 'dispose']) {
+    testWidgets('APNs wait is canceled by $reason', (tester) async {
+      await setup();
+      device.current = null;
+      await session.start();
+      device.current = 'stale';
+      switch (reason) {
+        case 'disable':
+          await session.refresh(enabled: false);
+        case 'rotate':
+          device.changes.add('fresh');
+        case 'logout':
+          await api.revokeRealtimeSession();
+        case 'dispose':
+          session.dispose();
+      }
+      await tester.pump(const Duration(seconds: 30));
+      expect(device.tokenReads, 1);
+      expect(server.requests, switch (reason) {
+        'disable' => ['DELETE'],
+        'rotate' => ['PUT fresh'],
+        _ => <String>[],
+      });
+    });
+  }
+
   test('a delayed token cannot migrate across a session revocation', () async {
     await setup();
     device.delayed = Completer<String>();
