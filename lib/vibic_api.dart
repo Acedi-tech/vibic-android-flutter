@@ -534,6 +534,13 @@ class VibicApi {
             'Доступ ограничен. Сервер не передал подробности.',
       'idempotency_conflict' =>
         'Сервер уже принял другой запрос с этим идентификатором.',
+      'owner_must_transfer' => 'Сначала передайте права владельца.',
+      'group_full' => 'В сообществе больше нет свободных мест.',
+      'invite_expired' => 'Срок приглашения истёк.',
+      'invite_revoked' ||
+      'invite_exhausted' ||
+      'invite_declined' ||
+      'chat_unavailable' => 'Приглашение больше не действует.',
       'username_taken' => 'Этот username уже занят.',
       'media_blocked' => 'Файл заблокирован',
       'file_too_large' => 'Файл превышает допустимый размер.',

@@ -11,6 +11,7 @@ import 'package:vibic_flutter_preview/chat_recording.dart';
 import 'package:vibic_flutter_preview/main.dart';
 import 'package:vibic_flutter_preview/chat_realtime.dart';
 import 'package:vibic_flutter_preview/vibic_api.dart';
+import 'package:vibic_flutter_preview/vibic_link.dart';
 
 const channel = {
   'id': 'public',
@@ -126,6 +127,138 @@ void main() {
     await expectLater(pending, fails);
     expect(puts, 5);
   });
+
+  test(
+    'only canonical Vibic links parse and invite tokens never go to search',
+    () async {
+      final api = makeApi(
+        (_) async => throw StateError('Unexpected outbound request'),
+      );
+      await api.restoreSession();
+      final chats = ChatApi(api);
+      final qr = const UsernameLink('Hiking').url;
+      expect((VibicLink.parse(qr) as UsernameLink).username, 'hiking');
+      for (final value in [
+        'http://vibic.app/hiking',
+        'https://vibic.app.fake/hiking',
+        'https://fake@vibic.app/hiking',
+        'https://vibic.app/../hiking',
+        'https://vibic.app/hi%2Fking',
+        'https://vibic.app/a?b',
+        'https://vibic.app/join/abcd',
+        'https://vibic.app/hiking#test',
+        'https://vibic.app:8443/hiking',
+      ]) {
+        expect(VibicLink.parse(value), isNull);
+        expect(await chats.searchChannels(value), isEmpty);
+      }
+      const url = 'https://vibic.app/join/Valid_Ab-19';
+      expect((VibicLink.parse(url) as InvitationLink).token, 'Valid_Ab-19');
+      expect(await chats.searchChannels(url), isEmpty);
+      await expectLater(
+        chats.resolveUsername(const UsernameLink('../hiking')),
+        fails,
+      );
+    },
+  );
+
+  test(
+    'shared namespace verifies exact owner and never creates a chat on lookup',
+    () async {
+      const user = {'id': 'person', 'first_name': 'Тест', 'username': 'hiking'};
+      final responses = [
+        {'type': 'user', 'user': user},
+        {
+          'type': 'user',
+          'user': {...user, 'username': 'hiking2'},
+        },
+        {
+          'type': 'channel',
+          'channel': {...channel, 'my_role': null},
+        },
+        {
+          'type': 'channel',
+          'channel': {...channel, 'my_role': 'unknown'},
+        },
+      ];
+      final api = makeApi((r) async {
+        expect(r.method, 'GET');
+        expect(r.url.path, '/v2/usernames/hiking');
+        return json(responses.removeAt(0));
+      });
+      await api.restoreSession();
+      final chats = ChatApi(api);
+      const link = UsernameLink('hiking');
+      expect((await chats.resolveUsername(link)).peerId, 'person');
+      await expectLater(chats.resolveUsername(link), fails);
+      expect((await chats.searchChannels(link.url)).single.isGuest, isTrue);
+      await expectLater(chats.resolveUsername(link), fails);
+    },
+  );
+
+  test('invitation preview cannot opt in to an admin role, stale decisions fail closed', () async {
+    final link = VibicLink.parse('vibic.app/join/ABC-1234') as InvitationLink;
+    const preview = {
+      'role': 'admin',
+      'expires_at': '2099-01-01T00:00:00Z',
+      'is_member': false,
+      'chat': channel,
+    };
+    final calls = <String>[];
+    final api = makeApi((r) async {
+      calls.add('${r.method} ${r.url.path}');
+      if (r.method == 'GET') return json(preview);
+      if (r.url.path.endsWith('/decline')) return http.Response('', 204);
+      return json({
+        ...channel,
+        'my_role': calls.length == 2 ? 'subscriber' : 'admin',
+      });
+    });
+    await api.restoreSession();
+    final chats = ChatApi(api);
+    final offer = await chats.previewInvite(link);
+    expect(offer.isAdminOffer, isTrue);
+    expect(calls, ['GET /v2/invites/ABC-1234']);
+    await expectLater(chats.acceptInvite(offer), fails);
+    expect((await chats.acceptInvite(offer)).canSend, isTrue);
+    await chats.declineInviteCard(await chats.previewInvite(link));
+    expect(calls.last, 'POST /v2/invites/ABC-1234/decline');
+    await api.revokeRealtimeSession();
+    await expectLater(chats.acceptInvite(offer), fails);
+    expect(calls, hasLength(5));
+  });
+
+  test(
+    'expired, mismatched or revoked invitations never yield a joinable preview',
+    () async {
+      final link = VibicLink.parse('vibic.app/join/ABC-1234') as InvitationLink;
+      final responses = [
+        json({
+          'role': 'member',
+          'chat': channel,
+          'expires_at': '2099-01-01T00:00:00Z',
+          'is_member': false,
+        }),
+        json({
+          'role': 'admin',
+          'chat': channel,
+          'expires_at': '2001-01-01T00:00:00Z',
+          'is_member': false,
+        }),
+        json({'code': 'invite_revoked'}, 410),
+      ];
+      final api = makeApi((r) async => responses.removeAt(0));
+      await api.restoreSession();
+      final chats = ChatApi(api);
+      await expectLater(chats.previewInvite(link), fails);
+      for (var i = 0; i < 2; i++) {
+        await expectLater(
+          chats.previewInvite(link),
+          throwsA(isA<VibicProblem>().having((e) => e.status, 'gone', 410)),
+        );
+      }
+    },
+  );
 
   test('channel matches are read only until GET confirms the role', () async {
     Object? role;
@@ -272,6 +405,72 @@ void main() {
       await query(t, '');
       await t.pumpAndSettle();
       expect(find.text('Горные маршруты'), findsNothing);
+    },
+  );
+  testWidgets(
+    'pasting a channel QR link resolves its exact owner and rechecks access on tap',
+    (t) async {
+      final calls = <String>[];
+      final api = makeApi((r) async {
+        calls.add(r.url.path);
+        const detail = {...channel, 'my_role': null};
+        return switch (r.url.path) {
+          '/v2/usernames/hiking' => json({
+            'type': 'channel',
+            'channel': detail,
+          }),
+          '/v2/chats/public' => json(detail),
+          '/v2/chats/public/messages' => json({
+            'items': [],
+            'has_more_before': false,
+            'has_more_after': false,
+          }),
+          _ => throw StateError('Unexpected request'),
+        };
+      });
+      await open(t, api);
+      await query(t, 'https://vibic.app/Hiking');
+      await t.pumpAndSettle();
+      expect(find.text('Горные маршруты'), findsOneWidget);
+      await t.tap(find.text('Горные маршруты'));
+      await t.pumpAndSettle();
+      expect(find.byType(TextField), findsNothing);
+      expect(calls, [
+        '/v2/usernames/hiking',
+        '/v2/chats/public',
+        '/v2/chats/public/messages',
+      ]);
+    },
+  );
+
+  testWidgets(
+    'a profile link that changed hands cannot open a private chat with either account',
+    (t) async {
+      var resolved = 0;
+      final api = makeApi((r) async {
+        expect(r.method, 'GET');
+        expect(r.url.path, '/v2/usernames/hiking');
+        return json({
+          'type': 'user',
+          'user': {
+            'id': 'u${++resolved}',
+            'username': 'hiking',
+            'first_name': 'Света',
+          },
+        });
+      });
+      await t.pumpWidget(VibicApp(api: api));
+      await t.pumpAndSettle();
+      await t.pump(const Duration(seconds: 5));
+      await t.tap(find.byTooltip('Новый чат'));
+      await t.pumpAndSettle();
+      await t.enterText(find.byType(TextField), 'https://vibic.app/hiking');
+      await t.testTextInput.receiveAction(TextInputAction.search);
+      await t.pumpAndSettle();
+      await t.tap(find.text('Света'));
+      await t.pumpAndSettle();
+      expect(resolved, 2);
+      expect(find.text('Ссылка изменилась. Повторите поиск.'), findsOneWidget);
     },
   );
   testWidgets('failed query retries and removed channel never opens', (

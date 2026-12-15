@@ -6,6 +6,7 @@ import 'demo_chats.dart';
 import 'phone_contacts.dart';
 import 'theme.dart';
 import 'vibic_api.dart';
+import 'vibic_link.dart';
 
 class NewChatScreen extends StatefulWidget {
   const NewChatScreen({
@@ -91,6 +92,26 @@ class _NewChatScreenState extends State<NewChatScreen> {
     if (api == null || query.isEmpty || _busy) return;
     final phoneBook = widget.phoneBook;
     FocusScope.of(context).unfocus();
+    if (VibicLink.looksLikeLink(query)) {
+      await _request(() async {
+        final link = VibicLink.parse(query);
+        PreviewChat? match;
+        if (link is UsernameLink) {
+          try {
+            match = await api.resolveUsername(link);
+          } on VibicProblem catch (e) {
+            if (e.status != 404) rethrow;
+          }
+        }
+        if (mounted && query == _searchText.text.trim()) {
+          setState(() {
+            _remotePeople = [?match];
+            _searched = true;
+          });
+        }
+      });
+      return;
+    }
     if (phoneBook?.search(query, limit: 1).isNotEmpty == true) return;
     if (phoneBook != null && !query.startsWith('@') && !canSearchUsers(query)) {
       setState(() => _searched = true);
@@ -119,6 +140,16 @@ class _NewChatScreenState extends State<NewChatScreen> {
   void _selectPerson(PreviewChat person) {
     if (_busy) return;
     final api = widget.api;
+    if (api != null && person.isChannel) {
+      _request(() async {
+        final current = await api.openChannel(person.serverId!);
+        if (current.username?.toLowerCase() != person.username?.toLowerCase()) {
+          throw const VibicProblem('Ссылка изменилась. Повторите поиск.');
+        }
+        if (mounted) Navigator.pop(context, current);
+      });
+      return;
+    }
     if (api == null || person.serverId != null) {
       Navigator.pop(context, person);
       return;
@@ -126,6 +157,13 @@ class _NewChatScreenState extends State<NewChatScreen> {
     final userId = person.peerId;
     if (userId == null) return;
     _request(() async {
+      if (VibicLink.parse(_searchText.text) case final UsernameLink link) {
+        final current = await api.resolveUsername(link);
+        if (current.isChannel || current.peerId != userId) {
+          throw const VibicProblem('Ссылка изменилась. Повторите поиск.');
+        }
+        if (!mounted || ModalRoute.isCurrentOf(context) != true) return;
+      }
       final chat = await api.openPrivate(userId);
       if (mounted) Navigator.pop(context, chat);
     });
@@ -158,7 +196,12 @@ class _NewChatScreenState extends State<NewChatScreen> {
   @override
   Widget build(BuildContext context) {
     final colors = VibicPalette.of(context);
-    final known = widget.api == null ? _demoPeople : widget.people;
+    final linkSearch = widget.api != null && VibicLink.looksLikeLink(_query);
+    final known = linkSearch
+        ? const <PreviewChat>[]
+        : widget.api == null
+        ? _demoPeople
+        : widget.people;
     final localMatches = known
         .where(
           (person) => [
@@ -176,7 +219,9 @@ class _NewChatScreenState extends State<NewChatScreen> {
       ),
     ];
     final phoneBook = widget.phoneBook;
-    final contacts = phoneBook?.search(_query) ?? const <PhoneContact>[];
+    final contacts = linkSearch
+        ? const <PhoneContact>[]
+        : phoneBook?.search(_query) ?? const <PhoneContact>[];
 
     return ScreenFrame(
       minimum: const EdgeInsets.only(top: 40, bottom: 24),
@@ -351,7 +396,8 @@ class _NewChatScreenState extends State<NewChatScreen> {
                           : () => _selectContact(contacts[index]),
                     ),
                   )
-                else if (phoneBook != null &&
+                else if (!linkSearch &&
+                    phoneBook != null &&
                     phoneBook.imported &&
                     !phoneBook.loading &&
                     phoneBook.error == null)
@@ -378,7 +424,10 @@ class _NewChatScreenState extends State<NewChatScreen> {
                         Padding(
                           padding: const EdgeInsets.only(left: 2, bottom: 13),
                           child: Text(
-                            'Люди',
+                            matches.isNotEmpty &&
+                                    matches.every((p) => p.isChannel)
+                                ? 'Вайбы'
+                                : 'Люди',
                             style: TextStyle(
                               color: colors[VibicColor.newChatText],
                               fontSize: 17,

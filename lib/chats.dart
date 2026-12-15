@@ -221,7 +221,8 @@ class _ChatsScreenState extends State<ChatsScreen> {
           request != _channelRequest ||
           ModalRoute.isCurrentOf(context) != true)
         return;
-      if (revision != _membershipRevision) {
+      if (revision != _membershipRevision ||
+          channel.username?.toLowerCase() != item.username?.toLowerCase()) {
         await _findChannels();
         return;
       }

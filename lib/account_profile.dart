@@ -11,6 +11,7 @@ import 'account_ui.dart';
 import 'chat_api.dart';
 import 'theme.dart';
 import 'vibic_api.dart';
+import 'vibic_link.dart';
 
 class OwnAccountProfile extends StatefulWidget {
   const OwnAccountProfile({
@@ -121,7 +122,7 @@ class _OwnAccountProfileState extends State<OwnAccountProfile> {
   }
 
   void _qr(String username) {
-    final url = 'https://vibic.app/$username';
+    final url = UsernameLink(username).url;
     showDialog<void>(
       context: context,
       builder: (context) => AlertDialog(

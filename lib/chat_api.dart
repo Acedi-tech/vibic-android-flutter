@@ -7,6 +7,7 @@ import 'demo_chats.dart';
 import 'phone_numbers.dart';
 import 'sanction.dart';
 import 'vibic_api.dart';
+import 'vibic_link.dart';
 
 final _usernamePrefix = RegExp(r'^[A-Za-z_][A-Za-z0-9_]{2,31}$');
 
@@ -34,6 +35,29 @@ class ChatMessageChange {
   final String id;
   final int eventSeq;
   final PreviewMessage? message;
+}
+
+/// May be shown only in the session that fetched this preview. A URL never
+/// implies consent to join or to accept a channel administrator role.
+class InvitePreview {
+  const InvitePreview._(
+    this._source,
+    this._generation,
+    this._link,
+    this.chatId,
+    this.name,
+    this.isAdminOffer,
+    this.memberCount,
+    this.isMember,
+    this.expiresAt,
+  );
+  final ChatApi _source;
+  final int _generation;
+  final InvitationLink _link;
+  final String chatId, name;
+  final int memberCount;
+  final bool isAdminOffer, isMember;
+  final DateTime expiresAt;
 }
 
 class ChatApi {
@@ -415,7 +439,155 @@ class ChatApi {
     return chat;
   }
 
+  final _pendingInvites = <String>{};
+  static const _invalidInvite = VibicProblem(
+    'Не удалось проверить приглашение.',
+  );
+  static const _expiredInvite = VibicProblem(
+    'Срок приглашения истёк.',
+    status: 410,
+    code: 'invite_expired',
+  );
+
+  Future<InvitePreview> previewInvite(InvitationLink link) async {
+    final generation = api.sessionGeneration;
+    final data = await api.authorized(
+      'GET',
+      '/invites/${link.token}',
+      expectedStatuses: const {200},
+    );
+    final chat = data['chat'], role = data['role'], expiry = data['expires_at'];
+    final expires = expiry is String ? DateTime.tryParse(expiry) : null;
+    if (chat is! VibicJson ||
+        data['is_member'] is! bool ||
+        expires == null ||
+        !expires.isUtc)
+      throw _invalidInvite;
+    final admin = role == 'admin';
+    if (admin
+        ? chat['type'] != 'channel'
+        : role != 'member' || chat['type'] != 'group')
+      throw _invalidInvite;
+    final count = chat[admin ? 'subscriber_count' : 'member_count'],
+        id = chat['id'],
+        name = chat['name'];
+    if (id is! String ||
+        !validResourceId(id) ||
+        name is! String ||
+        name.trim().isEmpty ||
+        count is! int ||
+        count < 0)
+      throw _invalidInvite;
+    if (!expires.isAfter(DateTime.now())) throw _expiredInvite;
+    return InvitePreview._(
+      this,
+      generation,
+      link,
+      id,
+      name,
+      admin,
+      count,
+      data['is_member'],
+      expires,
+    );
+  }
+
+  Future<T> _inviteDecision<T>(
+    InvitePreview invite,
+    Future<T> Function(String path) act,
+  ) async {
+    if (!identical(invite._source, this) ||
+        invite._generation != api.sessionGeneration ||
+        api.activeSession == null)
+      throw _invalidInvite;
+    if (!invite.expiresAt.isAfter(DateTime.now())) throw _expiredInvite;
+    final token = invite._link.token;
+    if (!_pendingInvites.add(token))
+      throw const VibicProblem('Дождитесь завершения операции.');
+    try {
+      return await act('/invites/$token');
+    } finally {
+      _pendingInvites.remove(token);
+    }
+  }
+
+  Future<PreviewChat> acceptInvite(InvitePreview invite) =>
+      _inviteDecision(invite, (path) async {
+        final revision = _accessRevision[invite.chatId];
+        final data = await api.authorized(
+          'POST',
+          '$path/join',
+          expectedStatuses: const {200},
+        );
+        final role = data['my_role'];
+        if (revision != _accessRevision[invite.chatId] ||
+            data['type'] != (invite.isAdminOffer ? 'channel' : 'group') ||
+            !(invite.isAdminOffer
+                    ? const {'admin', 'owner'}
+                    : const {'member', 'admin', 'owner'})
+                .contains(role))
+          throw _invalidInvite;
+        final joined = _details(invite.chatId, data);
+        _accessRevision[invite.chatId] = (revision ?? 0) + 1;
+        unawaited(local?.confirm(joined));
+        return joined;
+      });
+
+  Future<void> declineInviteCard(InvitePreview invite) =>
+      _inviteDecision(invite, (path) async {
+        await api.authorized(
+          'POST',
+          '$path/decline',
+          expectedStatuses: const {204},
+        );
+      });
+
+  /// Resolve an exact name without creating a private conversation or joining.
+  Future<PreviewChat> resolveUsername(UsernameLink link) async {
+    final username = link.username;
+    if (!RegExp(r'^[a-z_][a-z0-9_]{4,31}$').hasMatch(username))
+      throw _invalidUser;
+    final json = await api.authorized(
+      'GET',
+      '/usernames/$username',
+      expectedStatuses: const {200},
+    );
+    if (json['type'] == 'user' && !json.containsKey('channel')) {
+      final person = _person(json['user']);
+      if (person.username?.toLowerCase() != username) throw _invalidUser;
+      return person;
+    }
+    final channel = json['channel'];
+    if (json['type'] != 'channel' ||
+        json.containsKey('user') ||
+        channel is! VibicJson ||
+        channel['type'] != 'channel' ||
+        channel['id'] is! String ||
+        !validResourceId(channel['id']) ||
+        channel['name'] is! String ||
+        (channel['name'] as String).trim().isEmpty ||
+        channel['username'] is! String ||
+        (channel['username'] as String).toLowerCase() != username) {
+      throw const VibicProblem('Не удалось проверить ссылку на вайб.');
+    }
+    final chat = _details(channel['id'], channel);
+    if (chat.avatarId != null && !validResourceId(chat.avatarId!))
+      throw _invalidUser;
+    return chat;
+  }
+
   Future<List<PreviewChat>> searchChannels(String query) async {
+    if (VibicLink.looksLikeLink(query)) {
+      final link = VibicLink.parse(query);
+      if (link is! UsernameLink) return const [];
+      try {
+        final chat = await resolveUsername(link);
+        return chat.isChannel ? [chat] : const [];
+      } on VibicProblem catch (e) {
+        if (e.status == 404) return const [];
+        rethrow;
+      }
+    }
     final value = query.trim();
     final size = value.runes.length;
     if (size < 3 || size > 64) {
