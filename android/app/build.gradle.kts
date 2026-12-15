@@ -1,14 +1,10 @@
+import groovy.json.JsonSlurper
 import java.util.Base64
 
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
-}
-
-// Keep source-only checkouts buildable without local Firebase configuration.
-if (file("google-services.json").isFile) {
-    apply(plugin = "com.google.gms.google-services")
 }
 
 // Flutter passes each --dart-define as a separate base64-encoded entry.
@@ -25,13 +21,31 @@ require(!internalHttp || transportOptions.none { it.startsWith("VIBIC_API_URL=")
     "Use either the HTTPS endpoint or the internal Android test stand"
 }
 
+val vibicPackage = "com.vibic.vibic_flutter_preview"
+// An HTTP or offline build must not initialize a Firebase client at startup.
+val firebaseConfig = file("google-services.json")
+if (transportOptions.any { it.startsWith("VIBIC_API_URL=https://") } && firebaseConfig.isFile) {
+    require(fileTree("src") { include("**/google-services.json") }.isEmpty) {
+        "Remove variant-specific Firebase overrides"
+    }
+    val config = runCatching { JsonSlurper().parse(firebaseConfig) as Map<*, *> }.getOrNull()
+    val project = config?.get("project_info") as? Map<*, *>
+    val clients = config?.get("client") as? List<*>
+    require(project?.get("project_id") == "vibic-c65cd" && clients?.count { client ->
+        val info = (client as? Map<*, *>)?.get("client_info") as? Map<*, *>
+        val androidInfo = info?.get("android_client_info") as? Map<*, *>
+        androidInfo?.get("package_name") == vibicPackage
+    } == 1) { "Expected a single Vibic Flutter Android client in vibic-c65cd" }
+    apply(plugin = "com.google.gms.google-services")
+}
+
 android {
     if (internalHttp) {
         sourceSets.getByName("release").res.srcDir("src/internalHttp/res")
         sourceSets.getByName("debug").res.srcDir("src/internalHttp/res")
     }
 
-    namespace = "com.vibic.vibic_flutter_preview"
+    namespace = vibicPackage
     compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
 
@@ -41,8 +55,14 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.vibic.vibic_flutter_preview"
-        // You can update the following values to match your application needs.
+        applicationId = vibicPackage
+        // Flutter's default ABI list also packages plugin libraries for targets
+        // that lack libflutter.so and libapp.so in an ARM64-only build.
+        if (providers.gradleProperty("target-platform").orNull == "android-arm64" &&
+            providers.gradleProperty("split-per-abi").orNull != "true") {
+            ndk.abiFilters.clear()
+            ndk.abiFilters.add("arm64-v8a")
+        }
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion
         targetSdk = flutter.targetSdkVersion
