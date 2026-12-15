@@ -22,6 +22,7 @@ class IOSBundleTests(unittest.TestCase):
         self.info = dict(plist(source), CFBundleIdentifier=self.bundle, CFBundleVersion="9",
                          CFBundleShortVersionString="1.0", CFBundleSupportedPlatforms=["iPhoneOS"])
         self.write(self.info)
+        self.write(plist(source.with_name("PrivacyInfo.xcprivacy")), "PrivacyInfo.xcprivacy")
 
     def write(self, data, name="Info.plist"):
         (self.app / name).write_bytes(plistlib.dumps(data, fmt=plistlib.FMT_BINARY))
@@ -43,6 +44,20 @@ class IOSBundleTests(unittest.TestCase):
                 "example.invalid": {"NSExceptionAllowsInsecureHTTPLoads": True}}}},
         ]:
             self.write({**self.info, **change})
+            with self.assertRaises(InvalidBundle):
+                check_bundle(self.app, self.bundle)
+
+    def test_photo_cache_privacy_is_in_the_application(self):
+        name = "PrivacyInfo.xcprivacy"
+        entries = plist(self.app / name)["NSPrivacyAccessedAPITypes"]
+        (self.app / name).unlink()
+        with self.assertRaises(InvalidBundle):
+            check_bundle(self.app, self.bundle)
+        for category in ("DiskSpace", "FileTimestamp"):
+            changed = [dict(entry, NSPrivacyAccessedAPITypeReasons=["unexpected"])
+                       if entry["NSPrivacyAccessedAPIType"].endswith(category) else entry
+                       for entry in entries]
+            self.write({"NSPrivacyAccessedAPITypes": changed}, name)
             with self.assertRaises(InvalidBundle):
                 check_bundle(self.app, self.bundle)
 

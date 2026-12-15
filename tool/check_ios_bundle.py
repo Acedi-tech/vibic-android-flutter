@@ -30,6 +30,21 @@ def application(path):
     return path
 
 
+def check_photo_cache_privacy(app):
+    path = app / "PrivacyInfo.xcprivacy"
+    require(path.is_file(), "Missing Runner privacy manifest.")
+    manifest = plist(path)
+    require(isinstance(manifest, dict), "Invalid Runner privacy manifest.")
+    entries = manifest.get("NSPrivacyAccessedAPITypes")
+    require(isinstance(entries, list), "Missing accessed API declarations.")
+    for api, reason in (("DiskSpace", "E174.1"), ("FileTimestamp", "C617.1")):
+        matches = [entry.get("NSPrivacyAccessedAPITypeReasons") for entry in entries
+                   if isinstance(entry, dict) and entry.get("NSPrivacyAccessedAPIType") ==
+                   "NSPrivacyAccessedAPICategory" + api]
+        require(any(isinstance(values, list) and reason in values for values in matches),
+                "Missing photo cache privacy reason for " + api)
+
+
 def check_bundle(app, bundle_id, build=None):
     info = plist(app / "Info.plist")
     require(info.get("CFBundleIdentifier") == bundle_id, "Unexpected Bundle ID.")
@@ -49,6 +64,7 @@ def check_bundle(app, bundle_id, build=None):
     for settings in ats.get("NSExceptionDomains", {}).values():
         require(not settings.get("NSExceptionAllowsInsecureHTTPLoads"), "Unexpected HTTP exception.")
     require((app / "Frameworks/App.framework/App").is_file(), "Flutter application binary missing.")
+    check_photo_cache_privacy(app)
     firebase = app / "GoogleService-Info.plist"
     if firebase.exists():
         config = plist(firebase)
