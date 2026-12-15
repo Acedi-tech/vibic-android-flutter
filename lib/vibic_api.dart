@@ -344,6 +344,7 @@ class VibicApi {
     VibicJson? body,
     Map<String, String>? query,
     Set<int>? expectedStatuses,
+    UploadCancellation? cancellation,
   }) async {
     final generation = _sessionGeneration;
     var tokens = _tokens;
@@ -353,6 +354,7 @@ class VibicApi {
     if (tokens.expiresSoon) tokens = await _refresh(tokens.refresh);
     Future<VibicJson> send(_Tokens active) async {
       _checkSession(generation);
+      cancellation?.check();
       final response = await _request(
         method,
         path,

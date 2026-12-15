@@ -117,8 +117,25 @@ class _StoragePut extends http.BaseRequest with http.Abortable {
   }
 }
 
+/// One recording or selection. A revoked permission must also stop a retry
+/// scheduled after a token refresh or an incomplete storage upload.
+class UploadCancellation {
+  final _cancelled = ValueNotifier(false);
+  void cancel() => _cancelled.value = true;
+  void check() {
+    if (_cancelled.value) {
+      throw const VibicProblem('Отправка отменена.', code: 'upload_cancelled');
+    }
+  }
+}
+
 extension MediaUploads on VibicApi {
-  Future<String> uploadFile(File file, MediaMetadata metadata) async {
+  Future<String> uploadFile(
+    File file,
+    MediaMetadata metadata, {
+    UploadCancellation? cancellation,
+  }) async {
+    cancellation?.check();
     final generation = _sessionGeneration;
     _checkSession(generation);
     try {
@@ -128,6 +145,7 @@ extension MediaUploads on VibicApi {
         size,
         () => file.openRead(),
         generation,
+        cancellation: cancellation,
       );
     } on FileSystemException {
       throw const VibicProblem('Не удалось прочитать файл.');
@@ -138,12 +156,14 @@ extension MediaUploads on VibicApi {
     MediaMetadata metadata,
     int size,
     Stream<List<int>> Function() open,
-    int generation,
-  ) async {
+    int generation, {
+    UploadCancellation? cancellation,
+  }) async {
     _checkSession(generation);
     final upload = await authorized(
       'POST',
       '/media/uploads',
+      cancellation: cancellation,
       body: metadata.request(size),
     );
     const invalid = VibicProblem('Сервер вернул неверные параметры загрузки.');
@@ -182,14 +202,18 @@ extension MediaUploads on VibicApi {
       _checkSession(generation);
       if (!expires.isAfter(DateTime.now()))
         throw const VibicProblem('Срок загрузки истёк. Выберите файл ещё раз.');
-      await _putFile(url, headers, size, open, generation);
+      cancellation?.check();
+      await _putFile(url, headers, size, open, generation, cancellation);
+      cancellation?.check();
       _checkSession(generation);
       try {
         final result = await authorized(
           'POST',
           '/media/' + Uri.encodeComponent(id) + '/complete',
           expectedStatuses: const {200},
+          cancellation: cancellation,
         );
+        cancellation?.check();
         if (result['blocked'] == true)
           throw const VibicProblem('Файл заблокирован', code: 'media_blocked');
         if (result['id'] != id ||
@@ -211,6 +235,7 @@ extension MediaUploads on VibicApi {
     int size,
     Stream<List<int>> Function() open,
     int generation,
+    UploadCancellation? cancellation,
   ) async {
     final abort = Completer<void>();
     void cancel() {
@@ -221,6 +246,7 @@ extension MediaUploads on VibicApi {
       ..headers.addAll(headers);
     // Never send the API's bearer header to the signed destination.
     sessionExpired.addListener(cancel);
+    cancellation?._cancelled.addListener(cancel);
     try {
       final status = await _client
           .send(request)
@@ -239,12 +265,14 @@ extension MediaUploads on VibicApi {
         connectionFailed: true,
       );
     } on http.ClientException {
+      cancellation?.check();
       _checkSession(generation);
       throw const VibicProblem(
         'Не удалось загрузить файл.',
         connectionFailed: true,
       );
     } finally {
+      cancellation?._cancelled.removeListener(cancel);
       sessionExpired.removeListener(cancel);
     }
   }

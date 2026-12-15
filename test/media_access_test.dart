@@ -8,6 +8,8 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:vibic_flutter_preview/chat_api.dart';
 import 'package:vibic_flutter_preview/chat_realtime.dart';
+import 'package:vibic_flutter_preview/chat_upload.dart';
+import 'package:vibic_flutter_preview/demo_chats.dart';
 import 'package:vibic_flutter_preview/vibic_api.dart';
 
 http.Response _json(Object data, [int status = 200]) => http.Response(
@@ -164,6 +166,142 @@ void main() {
     final dir = await Directory.systemTemp.createTemp('vibic-test-media-');
     addTearDown(() => dir.delete(recursive: true));
     return File('${dir.path}/temp').writeAsBytes([1, 2, 3]);
+  }
+
+  PreviewMessage recording(File file, {int ms = 1403}) => PreviewMessage(
+    '0:01',
+    '11:32',
+    type: MessageType.voice,
+    outgoing: true,
+    duration: Duration(milliseconds: ms),
+    mediaPath: file.path,
+    waveform: const [0, 0.5, 1],
+  );
+  const completed = {
+    'id': 'clip',
+    'kind': 'voice',
+    'blocked': false,
+    'file_size': 3,
+  };
+  test('voice delivery attaches one completed clip and retries only the D5 request', () async {
+    final file = await sample();
+    final calls = <String>[];
+    String? original;
+    final api = await _session((r) async {
+      calls.add(r.url.path);
+      if (r.url.path == '/v2/media/uploads') {
+        expect(jsonDecode(r.body), {
+          'kind': 'voice',
+          'duration_ms': 1403,
+          'size': 3,
+          'waveform': [0, 128, 255],
+        });
+        return _json({'media_id': 'clip', 'upload': _put}, 201);
+      }
+      if (r.method == 'PUT') {
+        expect(r.headers['authorization'], isNull);
+        expect(r.bodyBytes, [1, 2, 3]);
+        return http.Response('', 200);
+      }
+      if (r.url.path == '/v2/media/clip/complete') return _json(completed);
+      expect(r.url.path, '/v2/chats/c/messages');
+      final id = jsonDecode(r.body)['client_message_id'];
+      expect(id, isA<String>().having((e) => e.length, 'UUID length', 36));
+      expect(jsonDecode(r.body), {
+        'client_message_id': id,
+        'type': 'voice',
+        'attachments': [
+          {'media_id': 'clip'},
+        ],
+      });
+      if (original == null) {
+        original = r.body;
+        throw http.ClientException('lost response');
+      }
+      expect(r.body, original);
+      return _json({
+        'id': 'm',
+        'seq': 1,
+        'chat_id': 'c',
+        'type': 'voice',
+        'is_mine': true,
+        'attachments': [
+          {
+            ...completed,
+            'duration_ms': 1403,
+            'waveform': [0, 128, 255],
+          },
+        ],
+      });
+    });
+    final message = await ChatUpload(
+      ChatApi(api),
+      'c',
+    ).sendRecording(recording(file));
+    expect(message.mediaId, 'clip');
+    expect(message.duration, const Duration(milliseconds: 1403));
+    expect(message.mediaPath, isNull);
+    expect(message.waveform, [0, 128 / 255, 1]);
+    expect(calls, [
+      '/v2/media/uploads',
+      '/photo',
+      '/v2/media/clip/complete',
+      '/v2/chats/c/messages',
+      '/v2/chats/c/messages',
+    ]);
+    expect(await file.exists(), isFalse);
+  });
+  for (final stop in [
+    'start',
+    'presign',
+    'put',
+    'complete',
+    'blocked',
+    'conflict',
+    'duration',
+    'session',
+  ]) {
+    test(
+      'voice stops at $stop without publishing again or keeping a temporary file',
+      () async {
+        final file = await sample();
+        late ChatUpload upload;
+        var calls = 0;
+        final api = await _session((r) async {
+          calls++;
+          if (r.url.path == '/v2/media/uploads') {
+            if (stop == 'presign') upload.cancel();
+            return _json({'media_id': 'clip', 'upload': _put}, 201);
+          }
+          if (r.method == 'PUT') {
+            if (stop == 'put') upload.cancel();
+            return http.Response('', 200);
+          }
+          if (r.url.path == '/v2/media/clip/complete') {
+            if (stop == 'complete') upload.cancel();
+            return _json({...completed, 'blocked': stop == 'blocked'});
+          }
+          return _json({'code': 'idempotency_conflict'}, 409);
+        });
+        upload = ChatUpload(ChatApi(api), 'c');
+        if (stop == 'start') upload.cancel();
+        if (stop == 'session') await api.revokeRealtimeSession();
+        await expectLater(
+          upload.sendRecording(
+            recording(file, ms: stop == 'duration' ? 900001 : 1000),
+          ),
+          fails,
+        );
+        expect(calls, switch (stop) {
+          'presign' => 1,
+          'put' => 2,
+          'complete' || 'blocked' => 3,
+          'conflict' => 4,
+          _ => 0,
+        });
+        expect(await file.exists(), isFalse);
+      },
+    );
   }
 
   test('streamed document reopens exactly once on upload_incomplete, sends no bearer to storage', () async {

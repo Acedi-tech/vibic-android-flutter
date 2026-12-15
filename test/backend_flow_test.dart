@@ -8,6 +8,7 @@ import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:vibic_flutter_preview/chat_api.dart';
 import 'package:vibic_flutter_preview/demo_chats.dart';
+import 'package:vibic_flutter_preview/chat_recording.dart';
 import 'package:vibic_flutter_preview/main.dart';
 import 'package:vibic_flutter_preview/vibic_api.dart';
 
@@ -200,6 +201,12 @@ void main() {
     await tester.tap(find.text('Борис'));
     await tester.pumpAndSettle();
     expect(find.text('Доброе утро!'), findsOneWidget);
+    expect(
+      tester
+          .widget<RecordingGestureButton>(find.byType(RecordingGestureButton))
+          .label,
+      'Записать голосовое сообщение',
+    );
     await tester.enterText(find.byType(TextField), 'Привет!');
     await tester.pump();
     await tester.tap(find.byTooltip('Отправить'));

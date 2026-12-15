@@ -43,6 +43,7 @@ class ChatApi {
   HistoryCache? get local =>
       api.activeSession == null ? null : api.historyCache;
   final _checkingMembership = <String>{};
+  final _changingMembership = <String>{};
   final _accessRevision = <String, int>{};
 
   void observe(RealtimeFrame frame) {
@@ -55,7 +56,7 @@ class ChatApi {
     }
     final cache = local;
     final id = frame.chatId;
-    if (cache == null || id == null) return;
+    if (id == null) return;
     if (frame.type == 'chat.removed' &&
         const {
           'self_left',
@@ -64,7 +65,9 @@ class ChatApi {
           'channel_banned',
         }.contains(frame.payload['reason'])) {
       _accessRevision[id] = (_accessRevision[id] ?? 0) + 1;
-      unawaited(cache.revoke(id));
+      unawaited(cache?.revoke(id));
+    } else if (cache == null) {
+      return;
     } else if (frame.type == 'chat.updated') {
       final cleared = frame.payload['cleared_seq'];
       if (cleared is int && cleared > 0)
@@ -293,8 +296,9 @@ class ChatApi {
   Future<PreviewMessage> send(
     String chatId,
     String requestId,
-    VibicJson message,
-  ) async {
+    VibicJson message, {
+    UploadCancellation? cancellation,
+  }) async {
     if (message.containsKey('client_message_id')) {
       throw ArgumentError('Use the request ID parameter');
     }
@@ -302,6 +306,8 @@ class ChatApi {
       'POST',
       '/chats/$chatId/messages',
       body: {'client_message_id': requestId, ...message},
+      expectedStatuses: const {200, 201},
+      cancellation: cancellation,
     );
     return _decodeChatData(() {
       if ((json.containsKey('chat_id') && json['chat_id'] != chatId) ||
@@ -470,11 +476,21 @@ class ChatApi {
   Future<PreviewChat> getChat(String chatId) async {
     if (!validResourceId(chatId))
       throw const VibicProblem('Не удалось открыть чат.');
+    final revision = _accessRevision[chatId];
     final json = await api.authorized(
       'GET',
       '/chats/${Uri.encodeComponent(chatId)}',
+      expectedStatuses: const {200},
     );
-    if (json['id'] != chatId) {
+    if (revision != _accessRevision[chatId]) {
+      throw const VibicProblem('Доступ к чату изменился.');
+    }
+    return _details(chatId, json);
+  }
+
+  PreviewChat _details(String chatId, VibicJson json) {
+    if (json['id'] != chatId ||
+        !const {'private', 'group', 'channel'}.contains(json['type'])) {
       throw const VibicProblem('Не удалось открыть чат.');
     }
     if (json['type'] == 'channel' &&
@@ -489,6 +505,60 @@ class ChatApi {
     }
     return _decodeChatData(() => _chat(json));
   }
+
+  Future<T> _changeMembership<T>(
+    PreviewChat chat,
+    Future<T> Function(String id) operation,
+  ) async {
+    final id = chat.serverId;
+    if (id == null || !validResourceId(id) || chat.type != ChatType.community) {
+      throw const VibicProblem('Не удалось проверить доступ к чату.');
+    }
+    if (!_changingMembership.add(id)) {
+      throw const VibicProblem('Дождитесь завершения операции.');
+    }
+    try {
+      return await operation(id);
+    } finally {
+      _changingMembership.remove(id);
+    }
+  }
+
+  Future<PreviewChat> joinChannel(PreviewChat channel) =>
+      _changeMembership(channel, (id) async {
+        if (!channel.isChannel)
+          throw const VibicProblem('Требуется приглашение в группу.');
+        final revision = _accessRevision[id];
+        final result = await api.authorized(
+          'PUT',
+          '/chats/${Uri.encodeComponent(id)}/membership',
+          expectedStatuses: const {200},
+        );
+        final joined = _details(id, result);
+        if (!joined.isChannel ||
+            joined.isGuest ||
+            revision != _accessRevision[id]) {
+          throw const VibicProblem('Не удалось подтвердить подписку.');
+        }
+        _accessRevision[id] = (revision ?? 0) + 1;
+        unawaited(local?.confirm(joined));
+        return joined;
+      });
+
+  /// Call only after explicit confirmation. Leaving may revoke an admin role
+  /// or delete a group when the last member leaves (B6, B11, C4).
+  Future<void> leaveChat(PreviewChat chat) =>
+      _changeMembership(chat, (id) async {
+        if (chat.isGuest) throw const VibicProblem('Подписка не найдена.');
+        await api.authorized(
+          'DELETE',
+          '/chats/${Uri.encodeComponent(id)}/membership',
+          expectedStatuses: const {204},
+        );
+        _accessRevision[id] = (_accessRevision[id] ?? 0) + 1;
+        _mediaRevision++;
+        await local?.revoke(id);
+      });
 
   void _validateDetails(String name, String description) {
     if (name.isEmpty || name.runes.length > 128) {
@@ -601,7 +671,13 @@ class ChatApi {
   }
 
   Future<void> setMuted(String chatId, bool muted) async {
-    await api.authorized(muted ? 'PUT' : 'DELETE', '/chats/$chatId/mute');
+    if (!validResourceId(chatId))
+      throw const VibicProblem('Не удалось открыть чат.');
+    await api.authorized(
+      muted ? 'PUT' : 'DELETE',
+      '/chats/${Uri.encodeComponent(chatId)}/mute',
+      expectedStatuses: const {204},
+    );
   }
 
   // Coalesce concurrent lookups only. A later open must check current rights.

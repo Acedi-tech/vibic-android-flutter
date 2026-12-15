@@ -253,7 +253,7 @@ class ChatRecorder extends ChangeNotifier {
       }
       await _amplitude?.cancel();
       _amplitude = null;
-      final duration = elapsed;
+      final duration = elapsed > limit ? limit : elapsed;
       final keep = send && !_disposed && duration.inMilliseconds >= 350;
       String? path;
       if (video && (_camera?.value.isRecordingVideo ?? false)) {
@@ -276,6 +276,7 @@ class ChatRecorder extends ChangeNotifier {
             type: messageType,
             outgoing: true,
             mediaPath: path,
+            duration: duration,
             waveform: _messageWaveform(),
           ),
         );

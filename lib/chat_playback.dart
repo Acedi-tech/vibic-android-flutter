@@ -19,6 +19,7 @@ class ChatPlayback extends ChangeNotifier {
   StreamSubscription<Duration>? _position;
   VideoPlayerController? video;
   PreviewMessage? active;
+  int _revision = 0;
   bool _loading = false;
   bool _disposed = false;
 
@@ -53,12 +54,13 @@ class ChatPlayback extends ChangeNotifier {
     _loading = true;
     try {
       if (!identical(active, message)) {
-        await pause();
+        final revision = _revision;
+        await _pausePlayers();
         await _clearVideo();
-        if (_disposed) return;
-        active = message;
+        if (_disposed || revision != _revision) return;
+        active = null;
         final url = path == null ? await loadMedia!(id!) : null;
-        if (_disposed) return;
+        if (_disposed || revision != _revision) return;
         if (message.type == MessageType.videoNote) {
           final controller = url == null
               ? VideoPlayerController.file(File(path!))
@@ -77,7 +79,8 @@ class ChatPlayback extends ChangeNotifier {
             await player.setUrl(url.toString());
           }
         }
-        if (_disposed) return;
+        if (_disposed || revision != _revision) return;
+        active = message;
       } else if (playing) {
         await pause();
         return;
@@ -107,7 +110,13 @@ class ChatPlayback extends ChangeNotifier {
     }
   }
 
-  Future<void> pause() async {
+  Future<void> pause() {
+    // Do not resume a pending download after the app went into background.
+    _revision++;
+    return _pausePlayers();
+  }
+
+  Future<void> _pausePlayers() async {
     try {
       await video?.pause();
       await _audio?.pause();

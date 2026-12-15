@@ -10,6 +10,7 @@ import 'chat_playback.dart';
 import 'chat_read_cursor.dart';
 import 'chat_realtime.dart';
 import 'chat_recording.dart';
+import 'chat_upload.dart';
 import 'contact_profile.dart';
 import 'demo_chats.dart';
 import 'history_cache.dart';
@@ -76,6 +77,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
   bool _loadingHistory = false;
   bool _hasOlder = false;
   bool _sending = false;
+  late bool _isGuest = widget.chat.isGuest;
   late bool _canSend = widget.chat.canSend;
   late String? _restriction = widget.chat.restriction;
   late final _online = ValueNotifier(widget.chat.online);
@@ -87,7 +89,8 @@ class _ConversationScreenState extends State<ConversationScreen> {
   String? _pendingId;
   late final _contactPreferences =
       widget.contactPreferences ?? PreviewContactPreferences();
-  late final _recorder = ChatRecorder(onSend: _append, onError: _showError);
+  ChatUpload? _upload;
+  late final _recorder = ChatRecorder(onSend: _recorded, onError: _showError);
   late final _playback = ChatPlayback(
     onError: () => _showError('Не удалось воспроизвести сообщение.'),
     loadMedia: widget.api?.mediaUrl,
@@ -127,8 +130,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
       _shownPin = widget.pinnedIndices.length - 1;
     if (widget.api case final server?) {
       final chatId = widget.chat.serverId!;
-      if (widget.chat.lastReadSeq case final lastRead?
-          when !widget.chat.isGuest) {
+      if (widget.chat.lastReadSeq case final lastRead? when !_isGuest) {
         _reads = ChatReadCursor(
           math.max(lastRead, _clearedSeq),
           (seq) => server.markRead(chatId, seq),
@@ -164,6 +166,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
       _measuring = false;
       if (!mounted ||
           _leaving ||
+          _reads == null ||
           !_historyReady ||
           _recorder.type != null ||
           ModalRoute.of(context)?.isCurrent != true ||
@@ -295,7 +298,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
   }
 
   Future<bool> _restoreWindow(int? around) async {
-    if (widget.chat.isGuest) return false;
+    if (_isGuest) return false;
     final cache = widget.api?.local;
     final cursor = _eventCursor;
     if (cache == null || cursor == null) return false;
@@ -307,6 +310,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
     if (saved == null ||
         !mounted ||
         _leaving ||
+        _isGuest ||
         saved.messages.isEmpty ||
         _realtimeChanges.isNotEmpty ||
         widget.api?.local != cache)
@@ -337,7 +341,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
   }
 
   void _persistWindow() {
-    if (widget.chat.isGuest) return;
+    if (_isGuest) return;
     final cache = widget.api?.local;
     final cursor = _eventCursor;
     if (cache == null ||
@@ -397,6 +401,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
   void _closeRemovedChat() {
     if (_leaving || !mounted) return;
     _leaving = true;
+    _upload?.cancel();
     unawaited(widget.api?.local?.revoke(widget.chat.serverId!));
     _reads?.close(flush: false);
     unawaited(_playback.pause());
@@ -418,6 +423,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
   void _setCanSend(bool allowed) {
     if (_canSend == allowed) return;
     if (!allowed) {
+      _upload?.cancel();
       FocusScope.of(context).unfocus();
       unawaited(_recorder.finish(send: false));
     }
@@ -425,6 +431,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
   }
 
   void _applySnapshot(PreviewChat chat, {bool sync = true}) {
+    if (_muted != chat.muted) setState(() => _muted = chat.muted);
     if (_restriction != chat.restriction) {
       _restriction = chat.restriction;
       if (_restriction case final message?) _showError(message);
@@ -433,11 +440,25 @@ class _ConversationScreenState extends State<ConversationScreen> {
         chat.type == ChatType.personal) {
       _setCanSend(chat.canSend && chat.peerId == widget.chat.peerId);
     }
+    if (widget.chat.type == ChatType.community &&
+        chat.type == ChatType.community &&
+        !widget.chat.isChannel &&
+        !chat.isChannel) {
+      _setCanSend(chat.canSend);
+    }
     if (widget.chat.isChannel && chat.isChannel) {
-      if (chat.isGuest && !widget.chat.isGuest) {
+      _isGuest = chat.isGuest;
+      if (_isGuest) {
         _reads?.close(flush: false);
         _reads = null;
+        _saveTimer?.cancel();
         unawaited(widget.api?.local?.revoke(chat.serverId!));
+      } else if (chat.lastReadSeq case final int seq) {
+        _reads ??= ChatReadCursor(
+          math.max(seq, _clearedSeq),
+          (next) => widget.api!.markRead(chat.serverId!, next),
+        );
+        _scheduleMeasure();
       }
       _setCanSend(chat.canSend);
     }
@@ -791,29 +812,63 @@ class _ConversationScreenState extends State<ConversationScreen> {
         {'type': 'text', 'content': text},
       );
       if (!mounted || _leaving) return;
-      if (_isVisible(message) &&
-          !_messages.any((previous) => previous.serverId == message.serverId)) {
-        if (_hasNewer) {
-          _laterChanges[message.serverId!] = ChatMessageChange(
-            message.serverId!,
-            message.serverEventSeq ?? 0,
-            message,
-          );
-        } else {
-          _append(message);
-        }
-      }
+      _acceptSent(message);
       _draft.clear();
       _pendingText = null;
       _pendingId = null;
     } on VibicProblem catch (error) {
       if (!mounted || _leaving) return;
-      if (widget.chat.type == ChatType.personal &&
-          (error.code == 'blocked_by_me' || error.code == 'blocked_by_peer')) {
-        _accessRevision++;
-        _setCanSend(false);
+      _sendError(error);
+    } finally {
+      if (mounted) setState(() => _sending = false);
+    }
+  }
+
+  void _acceptSent(PreviewMessage message) {
+    if (_isVisible(message) &&
+        !_messages.any((previous) => previous.serverId == message.serverId)) {
+      if (_hasNewer) {
+        _laterChanges[message.serverId!] = ChatMessageChange(
+          message.serverId!,
+          message.serverEventSeq ?? 0,
+          message,
+        );
+      } else {
+        _append(message);
       }
-      _showError(error.message);
+    }
+  }
+
+  void _sendError(VibicProblem error) {
+    if (widget.chat.type == ChatType.personal &&
+        (error.code == 'blocked_by_me' || error.code == 'blocked_by_peer')) {
+      _accessRevision++;
+      _setCanSend(false);
+    }
+    _showError(error.message);
+  }
+
+  void _recorded(PreviewMessage recording) {
+    if (widget.api == null) {
+      _append(recording);
+      return;
+    }
+    final upload = _upload!;
+    if (!mounted || _leaving || !_canSend) upload.cancel();
+    unawaited(_sendRecording(upload, recording));
+  }
+
+  Future<void> _sendRecording(
+    ChatUpload upload,
+    PreviewMessage recording,
+  ) async {
+    if (mounted) setState(() => _sending = true);
+    try {
+      final message = await upload.sendRecording(recording);
+      if (mounted && !_leaving) _acceptSent(message);
+    } on VibicProblem catch (error) {
+      if (mounted && !_leaving && error.code != 'upload_cancelled')
+        _sendError(error);
     } finally {
       if (mounted) setState(() => _sending = false);
     }
@@ -837,6 +892,16 @@ class _ConversationScreenState extends State<ConversationScreen> {
   }
 
   void _startRecording(MessageType type, {required bool handsFree}) {
+    if (_recorder.type != null ||
+        _leaving ||
+        !_canSend ||
+        _sending ||
+        _loadingHistory)
+      return;
+    if (widget.api case final server?) {
+      if (type != MessageType.voice) return;
+      _upload = ChatUpload(server, widget.chat.serverId!);
+    }
     FocusScope.of(context).unfocus();
     unawaited(_playback.pause());
     unawaited(_recorder.start(type, handsFree: handsFree));
@@ -945,6 +1010,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
     _saveTimer?.cancel();
     _reads?.close(flush: false);
     _lifecycle.dispose();
+    _upload?.cancel();
     _recorder.dispose();
     _playback.dispose();
     _online.dispose();
@@ -992,7 +1058,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
               onSend: _send,
               onStartRecording: _startRecording,
               recorder: _recorder,
-              textOnly: server != null,
+              allowVideo: server == null,
               sending: _sending || _loadingHistory,
             ),
     );
@@ -1044,6 +1110,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
         if (didPop) {
           if (_saveTimer != null) _persistWindow();
           _leaving = true;
+          _upload?.cancel();
           _reads?.close(flush: true);
         }
         if (!didPop && recording) unawaited(_recorder.finish(send: false));
@@ -1458,7 +1525,7 @@ class _Composer extends StatelessWidget {
     required this.onTyping,
     required this.onStartRecording,
     required this.recorder,
-    required this.textOnly,
+    required this.allowVideo,
     required this.sending,
   });
   static const fontSize = 16.0;
@@ -1468,7 +1535,7 @@ class _Composer extends StatelessWidget {
   final VoidCallback onSend;
   final void Function(MessageType, {required bool handsFree}) onStartRecording;
   final ChatRecorder recorder;
-  final bool textOnly;
+  final bool allowVideo;
   final bool sending;
 
   @override
@@ -1530,29 +1597,30 @@ class _Composer extends StatelessWidget {
                       label: 'Эмодзи',
                       icon: AssetIcon('smile', 22),
                     ),
-                    if (textOnly) ...[
-                      const _PreviewIcon(
-                        label: 'Видеосообщение',
-                        icon: AssetIcon('camera', 22),
-                      ),
-                      const _PreviewIcon(
-                        label: 'Голосовое сообщение',
-                        icon: AssetIcon('mic', 22),
-                      ),
-                    ] else ...[
+                    if (allowVideo && !sending)
                       _recordButton(
                         context,
                         MessageType.videoNote,
                         'Записать видеосообщение',
                         'camera',
+                      )
+                    else
+                      const _PreviewIcon(
+                        label: 'Видеосообщение',
+                        icon: AssetIcon('camera', 22),
                       ),
+                    if (!sending)
                       _recordButton(
                         context,
                         MessageType.voice,
                         'Записать голосовое сообщение',
                         'mic',
+                      )
+                    else
+                      const _PreviewIcon(
+                        label: 'Голосовое сообщение',
+                        icon: AssetIcon('mic', 22),
                       ),
-                    ],
                   ],
                 );
               },

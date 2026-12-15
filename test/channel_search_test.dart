@@ -7,7 +7,9 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:vibic_flutter_preview/chat_api.dart';
+import 'package:vibic_flutter_preview/chat_recording.dart';
 import 'package:vibic_flutter_preview/main.dart';
+import 'package:vibic_flutter_preview/chat_realtime.dart';
 import 'package:vibic_flutter_preview/vibic_api.dart';
 
 const channel = {
@@ -55,6 +57,76 @@ void main() {
     'next_cursor': null,
   };
   final fails = throwsA(isA<VibicProblem>());
+  test('join confirms the actual role, leave requires 204 and invalidates older reads', () async {
+    final late = Completer<http.Response>();
+    final started = Completer<void>();
+    var calls = 0;
+    final api = makeApi((r) async {
+      if (r.method == 'GET') {
+        if (calls == 0) return json({...channel, 'my_role': null});
+        started.complete();
+        return late.future;
+      }
+      expect(r.url.path, '/v2/chats/public/membership');
+      expect(r.bodyBytes, isEmpty);
+      calls++;
+      if (r.method == 'PUT') return json({...channel, 'my_role': 'subscriber'});
+      expect(r.method, 'DELETE');
+      if (calls == 2) return json({'code': 'owner_must_transfer'}, 409);
+      if (calls == 3) return json({});
+      return http.Response('', 204);
+    });
+    await api.restoreSession();
+    final chats = ChatApi(api);
+    final guest = await chats.openChannel('public');
+    await expectLater(chats.leaveChat(guest), fails);
+    final member = await chats.joinChannel(guest);
+    expect(member.isGuest, isFalse);
+    expect(member.canSend, isFalse);
+    await expectLater(chats.leaveChat(member), fails);
+    await expectLater(chats.leaveChat(member), fails);
+    final pending = chats.getChat('public');
+    await started.future;
+    await chats.leaveChat(member);
+    late.complete(json({...channel, 'my_role': 'admin'}));
+    await expectLater(pending, fails);
+    expect(calls, 4);
+  });
+
+  test('a duplicate tap, wrong confirmation or late join after removal grants no access', () async {
+    final replies = [
+      {...channel, 'my_role': null},
+      {...channel, 'id': 'other', 'my_role': 'admin'},
+      {...channel, 'type': 'group', 'my_role': 'admin'},
+      {...channel, 'my_role': 'member'},
+    ];
+    final delayed = Completer<http.Response>();
+    var puts = 0;
+    final api = makeApi((r) async {
+      if (r.method == 'GET') return json({...channel, 'my_role': null});
+      puts++;
+      if (replies.isNotEmpty) return json(replies.removeAt(0));
+      return delayed.future;
+    });
+    await api.restoreSession();
+    final chats = ChatApi(api);
+    final guest = await chats.openChannel('public');
+    for (var i = 0; i < 4; i++) {
+      await expectLater(chats.joinChannel(guest), fails);
+    }
+    final pending = chats.joinChannel(guest);
+    await expectLater(chats.joinChannel(guest), fails);
+    chats.observe(
+      const RealtimeFrame('chat.removed', {
+        'chat_id': 'public',
+        'reason': 'channel_banned',
+      }),
+    );
+    delayed.complete(json({...channel, 'my_role': 'owner'}));
+    await expectLater(pending, fails);
+    expect(puts, 5);
+  });
+
   test('channel matches are read only until GET confirms the role', () async {
     Object? role;
     final api = makeApi((r) async {
@@ -186,6 +258,7 @@ void main() {
       await t.tap(find.text('Горные маршруты'));
       await t.pumpAndSettle();
       expect(find.text('Свежий пост'), findsOneWidget);
+      expect(find.byType(RecordingGestureButton), findsNothing);
       expect(find.byType(TextField), findsNothing);
       await t.pump(const Duration(seconds: 3));
       await t.binding.handlePopRoute();
