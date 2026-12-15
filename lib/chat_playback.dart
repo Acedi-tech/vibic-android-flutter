@@ -19,6 +19,8 @@ class ChatPlayback extends ChangeNotifier {
   StreamSubscription<Duration>? _position;
   VideoPlayerController? video;
   PreviewMessage? active;
+  PreviewMessage? _opening;
+  PreviewMessage? get current => _opening ?? active;
   int _revision = 0;
   bool _loading = false;
   bool _disposed = false;
@@ -52,6 +54,7 @@ class ChatPlayback extends ChangeNotifier {
         _disposed)
       return;
     _loading = true;
+    _opening = message;
     try {
       if (!identical(active, message)) {
         final revision = _revision;
@@ -105,6 +108,7 @@ class ChatPlayback extends ChangeNotifier {
       await _clearVideo();
       if (!_disposed) onError();
     } finally {
+      _opening = null;
       _loading = false;
       _notify();
     }

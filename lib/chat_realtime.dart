@@ -36,10 +36,12 @@ class RealtimeFrame extends RealtimeNotice {
     _ => null,
   };
 
-  String? get chatId => switch (message?['chat_id'] ?? payload['chat_id']) {
-    final String id => id,
-    _ => null,
-  };
+  String? get chatId {
+    final parent = payload['chat_id'], nested = message?['chat_id'];
+    if (parent != null && nested != null && parent != nested) return null;
+    final id = nested ?? parent;
+    return id is String && validResourceId(id) ? id : null;
+  }
 }
 
 class ChatRealtime {

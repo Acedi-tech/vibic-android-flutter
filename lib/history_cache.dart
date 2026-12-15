@@ -205,6 +205,11 @@ class HistoryCache {
     });
   }
 
+  Future<void> invalidateWindow(String id) async {
+    suspend(id);
+    await _run(() => _drop(id));
+  }
+
   Future<void> revoke(String id) async {
     _removed.add(id);
     _allowed.remove(id);
@@ -331,6 +336,7 @@ class HistoryCache {
     m.mediaId,
     m.duration?.inMilliseconds,
     m.waveform,
+    m.canForward,
   ];
   static PreviewMessage _decodeMessage(List fields) => PreviewMessage(
     fields[4] as String,
@@ -345,6 +351,7 @@ class HistoryCache {
         ? null
         : DateTime.fromMillisecondsSinceEpoch(fields[8] as int),
     forwardedFrom: fields[9] as String?,
+    canForward: fields.length > 13 && fields[13] == true,
     mediaId: fields[10] as String?,
     duration: fields[11] == null
         ? null

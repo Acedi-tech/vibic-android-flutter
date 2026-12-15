@@ -9,6 +9,8 @@ import 'sanction.dart';
 import 'vibic_api.dart';
 import 'vibic_link.dart';
 
+part 'message_actions.dart';
+
 final _usernamePrefix = RegExp(r'^[A-Za-z_][A-Za-z0-9_]{2,31}$');
 
 bool canSearchUsers(String query) =>
@@ -104,8 +106,8 @@ class ChatApi {
       'message.edited',
       'message.deleted',
     }.contains(frame.type)) {
-      final seq = frame.message?['event_seq'] ?? frame.payload['event_seq'];
-      if (seq is int && seq > 0) unawaited(cache.advance(id, event: seq));
+      final change = messageChange(frame, readByOthers: 0);
+      if (change != null) unawaited(cache.advance(id, event: change.eventSeq));
     }
   }
 
@@ -218,7 +220,7 @@ class ChatApi {
         final seq = item['seq'] as int;
         final id = item['id'] as String;
         if ((item.containsKey('chat_id') && item['chat_id'] != chatId) ||
-            id.isEmpty ||
+            !validResourceId(id) ||
             !ids.add(id) ||
             seq <= previous ||
             (before != null && seq >= before)) {
@@ -244,6 +246,7 @@ class ChatApi {
     RealtimeFrame frame, {
     required int readByOthers,
   }) {
+    if (frame.chatId == null) return null;
     switch (frame.type) {
       case 'message.new':
       case 'message.edited':
@@ -251,7 +254,10 @@ class ChatApi {
         if (message == null ||
             message['id'] is! String ||
             message['seq'] is! int ||
-            message['event_seq'] is! int) {
+            message['event_seq'] is! int ||
+            !validResourceId(message['id']) ||
+            message['seq'] <= 0 ||
+            message['event_seq'] <= 0) {
           return null;
         }
         try {
@@ -270,6 +276,8 @@ class ChatApi {
           'message_id': final String id,
           'event_seq': final int seq,
         }) {
+          if (!validResourceId(id) || seq <= 0 || frame.message != null)
+            return null;
           return ChatMessageChange(id, seq, null);
         }
         return null;
@@ -292,16 +300,28 @@ class ChatApi {
       // Validate the entire page before the view can apply it or advance since.
       const invalid = VibicProblem('Сервер вернул неверную историю чата.');
       final changes = <ChatMessageChange>[];
-      for (final item in (json['items'] as List).cast<VibicJson>()) {
+      var previous = since;
+      final items = json['items'] as List;
+      if (items.length > 500 || (items.isEmpty && json['has_more'] == true))
+        throw invalid;
+      for (final item in items.cast<VibicJson>()) {
         final id = item['message_id'] as String;
         final event = item['event_seq'] as int;
         final deleted = item['deleted'] as bool;
         final message = item['message'] as VibicJson?;
-        if (!item.containsKey('message') || deleted != (message == null)) {
+        // Gaps can be legitimate after clear. Reversed or duplicate sequence
+        // numbers cannot advance the cursor or authorize a tombstone.
+        if (!validResourceId(id) ||
+            event <= previous ||
+            !item.containsKey('message') ||
+            deleted != (message == null)) {
           throw invalid;
         }
+        previous = event;
         if (message != null &&
-            (message['id'] != id ||
+            (message['seq'] is! int ||
+                message['seq'] <= 0 ||
+                message['id'] != id ||
                 message['chat_id'] != chatId ||
                 message['event_seq'] != event)) {
           throw invalid;
@@ -326,6 +346,8 @@ class ChatApi {
     VibicJson message, {
     UploadCancellation? cancellation,
   }) async {
+    if (!validResourceId(chatId))
+      throw const VibicProblem('Не удалось открыть чат.');
     if (message.containsKey('client_message_id')) {
       throw ArgumentError('Use the request ID parameter');
     }
@@ -338,7 +360,7 @@ class ChatApi {
     );
     return _decodeChatData(() {
       if ((json.containsKey('chat_id') && json['chat_id'] != chatId) ||
-          (json['id'] as String).isEmpty ||
+          !validResourceId(json['id'] as String) ||
           (json['seq'] as int) <= 0) {
         throw const VibicProblem(
           'Сервер вернул неверное подтверждение сообщения.',
@@ -1040,6 +1062,19 @@ PreviewMessage _message(VibicJson json, {int readByOthers = 0}) {
         : _messageContent(json),
     _time(json['created_at']),
     type: type,
+    canForward: switch (json['type']) {
+      'text' => attachments.isEmpty,
+      'album' || 'file' || 'voice' || 'video_note' =>
+        attachments.isNotEmpty &&
+            attachments.length == (json['attachments'] as List).length &&
+            attachments.every(
+              (item) =>
+                  item['blocked'] == false &&
+                  item['id'] is String &&
+                  validResourceId(item['id']),
+            ),
+      _ => false,
+    },
     outgoing: outgoing,
     read: outgoing && seq <= readByOthers,
     forwardedFrom: switch (forwarded?['type']) {

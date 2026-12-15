@@ -72,6 +72,201 @@ class _Channel extends ChatApi {
 void main() {
   final binding = TestWidgetsFlutterBinding.ensureInitialized();
 
+  test(
+    'V06 invalid cursors and mixed room frames never remove or replace history',
+    () async {
+      VibicJson removed(int event) => {
+        'message_id': 'm',
+        'event_seq': event,
+        'deleted': true,
+        'message': null,
+      };
+      final pages = [
+        [removed(3), removed(2)],
+        [removed(2), removed(2)],
+        [removed(1)],
+        <VibicJson>[],
+        [
+          {...removed(3), 'message_id': '..'},
+        ],
+        [
+          {
+            'message_id': 'm',
+            'event_seq': 3,
+            'deleted': false,
+            'message': {'chat_id': 'room', 'id': 'm', 'seq': 0, 'event_seq': 3},
+          },
+        ],
+      ];
+      final chats = ChatApi(
+        await _session(
+          (r) async => _json({'items': pages.removeAt(0), 'has_more': true}),
+        ),
+      );
+      while (pages.isNotEmpty) {
+        await expectLater(
+          chats.changes('room', since: 1, readByOthers: 0),
+          throwsA(isA<VibicProblem>()),
+        );
+      }
+      for (final frame in [
+        RealtimeFrame('message.deleted', {
+          'chat_id': 'room',
+          'message_id': 'm',
+          'event_seq': -1,
+        }),
+        RealtimeFrame('message.new', {
+          'chat_id': 'room',
+          'message': {
+            'id': 'm',
+            'chat_id': 'elsewhere',
+            'seq': 1,
+            'event_seq': 3,
+          },
+        }),
+      ]) {
+        expect(chats.messageChange(frame, readByOthers: 0), isNull);
+      }
+    },
+  );
+
+  test(
+    'D4 invitation, system and mixed blocked albums never offer forwarding',
+    () async {
+      final api = await _session(
+        (r) async => _json({
+          'items': [
+            {'id': 'a', 'type': 'invite', 'seq': 1},
+            {'id': 'b', 'type': 'system', 'seq': 2},
+            {
+              'id': 'c',
+              'type': 'album',
+              'seq': 3,
+              'attachments': [
+                {'id': 'photo', 'kind': 'image', 'blocked': false},
+                {'id': 'hidden', 'kind': 'image', 'blocked': true},
+              ],
+            },
+            {
+              'id': 'd',
+              'type': 'voice',
+              'seq': 4,
+              'attachments': [
+                {'id': 'clip', 'kind': 'voice', 'blocked': false},
+              ],
+            },
+            {'id': 'e', 'type': 'text', 'seq': 5, 'content': 'ordinary'},
+          ],
+          'has_more_before': false,
+        }),
+      );
+      final page = await ChatApi(api).history('room');
+      expect(page.messages.map((m) => m.canForward), [
+        false,
+        false,
+        false,
+        true,
+        true,
+      ]);
+      expect(page.messages[2].mediaId, 'photo');
+    },
+  );
+
+  group('D2 and D3 recheck rights against the current message', () {
+    const original = PreviewMessage(
+      'before',
+      '09:00',
+      serverId: 'm',
+      serverSeq: 3,
+      serverEventSeq: 4,
+    );
+    const source = {
+      'id': 'm',
+      'chat_id': 'room',
+      'seq': 3,
+      'event_seq': 4,
+      'content': 'before',
+      'type': 'text',
+      'is_mine': false,
+      'forwarded_from': null,
+    };
+    for (final scenario in [
+      'edit',
+      'delete',
+      'downgraded',
+      'otherGroupAuthor',
+      'forwarded',
+      'stale',
+      'wrongChat',
+      'caption',
+      'empty',
+      'missing204',
+    ]) {
+      test(scenario, () async {
+        final mutations = <String>[];
+        final row = <String, dynamic>{
+          ...source,
+          if (scenario == 'stale') 'event_seq': 5,
+          if (scenario == 'wrongChat') 'chat_id': 'other',
+          if (scenario == 'forwarded') 'forwarded_from': {'type': 'user'},
+          if (scenario == 'caption') 'type': 'album',
+          if (scenario == 'downgraded') 'is_mine': true,
+        };
+        final chats = ChatApi(
+          await _session((r) async {
+            if (r.url.path == '/v2/chats/room/messages') {
+              expect(r.url.queryParameters, {'around_seq': '3', 'limit': '2'});
+              return _json({
+                'items': [row],
+              });
+            }
+            if (r.url.path == '/v2/chats/room')
+              return _json({
+                'id': 'room',
+                'name': 'Room',
+                'type': {'otherGroupAuthor', 'delete'}.contains(scenario)
+                    ? 'group'
+                    : 'channel',
+                'my_role': scenario == 'downgraded' ? 'subscriber' : 'admin',
+              });
+            expect(r.url.path, '/v2/messages/m');
+            mutations.add(r.method);
+            if (r.method == 'DELETE')
+              return scenario == 'missing204'
+                  ? _json({})
+                  : http.Response('', 204);
+            final edited = scenario == 'caption' ? null : 'after';
+            expect(jsonDecode(r.body), {'content': edited});
+            return _json({...row, 'content': edited, 'event_seq': 5});
+          }),
+        );
+        if (scenario == 'delete') {
+          await chats.deleteForEveryone('room', original);
+          expect(mutations, ['DELETE']);
+        } else if (scenario == 'missing204') {
+          await expectLater(
+            chats.deleteForEveryone('room', original),
+            throwsA(isA<VibicProblem>()),
+          );
+          expect(mutations, ['DELETE']);
+        } else {
+          final result = chats.editContent(
+            'room',
+            original,
+            {'caption', 'empty'}.contains(scenario) ? null : 'after',
+          );
+          if (scenario == 'edit' || scenario == 'caption') {
+            expect((await result).serverEventSeq, 5);
+            expect(mutations, ['PATCH']);
+          } else {
+            await expectLater(result, throwsA(isA<VibicProblem>()));
+            expect(mutations, isEmpty);
+          }
+        }
+      });
+    }
+  });
+
   void mockPhonePermission() {
     const channel = MethodChannel('flutter_contacts');
     binding.defaultBinaryMessenger.setMockMethodCallHandler(

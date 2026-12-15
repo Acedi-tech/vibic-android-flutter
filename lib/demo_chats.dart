@@ -81,6 +81,7 @@ class PreviewMessage {
     this.bubbleWidth,
     this.forwardedFrom,
     this.fullImage,
+    this.canForward = true,
     this.mediaPath,
     this.waveform = const [],
     this.serverId,
@@ -99,6 +100,7 @@ class PreviewMessage {
   final double? bubbleWidth;
   final String? forwardedFrom;
   final String? fullImage;
+  final bool canForward;
   final String? mediaPath;
   final List<double> waveform;
   final String? serverId;

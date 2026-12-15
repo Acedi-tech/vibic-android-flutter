@@ -388,6 +388,9 @@ class _ConversationScreenState extends State<ConversationScreen> {
       _scheduleSave();
       _reads?.confirm(cleared);
       _laterChanges.removeWhere((_, change) => !_isVisible(change.message!));
+      if (_playback.current case final playing? when !_isVisible(playing)) {
+        unawaited(_playback.pause());
+      }
       _messages.removeWhere((message) => !_isVisible(message));
       final retained = _messages.map((m) => m.serverId).toSet();
       _messageKeys.removeWhere((id, _) => !retained.contains(id));
@@ -606,6 +609,8 @@ class _ConversationScreenState extends State<ConversationScreen> {
         );
         final message = change.message;
         if (message == null) {
+          if (_playback.current?.serverId == change.id)
+            unawaited(_playback.pause());
           _deletedIds.add(change.id);
           _laterChanges.remove(change.id);
           if (index >= 0) _messages.removeAt(index);
@@ -749,6 +754,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
 
   Future<void> _actions(int index) async {
     final message = _messages[index];
+    if (widget.api != null && !message.canForward) return;
     final pinned = widget.pinnedIndices.contains(index);
     final action = await showModalBottomSheet<_MessageAction>(
       context: context,
@@ -773,10 +779,19 @@ class _ConversationScreenState extends State<ConversationScreen> {
     );
     if (!mounted || action == null) return;
     if (action == _MessageAction.forward) {
-      widget.onForward(message);
+      _forwardCurrent(message);
     } else {
       _togglePin(index);
     }
+  }
+
+  void _forwardCurrent(PreviewMessage original) {
+    if (_leaving || !original.canForward) return;
+    if (widget.api != null) {
+      // A sheet or the viewer can outlive the original message.
+      if (!_isVisible(original) || !_messages.contains(original)) return;
+    }
+    widget.onForward(original);
   }
 
   void _send() {
@@ -966,11 +981,11 @@ class _ConversationScreenState extends State<ConversationScreen> {
           time: message.createdAt == null
               ? 'Сегодня, ${message.time}'
               : '${_dateLabel(message.createdAt!)}, ${message.time}',
-          canForward: true,
+          canForward: message.canForward,
         ),
       ),
     );
-    if (mounted && forward == true) widget.onForward(message);
+    if (mounted && forward == true) _forwardCurrent(message);
   }
 
   Future<void> _showMessage(int index) async {
@@ -1776,7 +1791,7 @@ class _MessageBubble extends StatelessWidget {
               ? Alignment.centerRight
               : Alignment.centerLeft,
           child: GestureDetector(
-            onLongPress: onActions,
+            onLongPress: message.canForward ? onActions : null,
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,

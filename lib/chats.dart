@@ -357,6 +357,7 @@ class _ChatsScreenState extends State<ChatsScreen> {
   }
 
   Future<void> _forward(PreviewChat source, PreviewMessage message) async {
+    if (!message.canForward) return;
     final destination = await Navigator.of(context).push<PreviewChat>(
       MaterialPageRoute(
         builder: (_) => _RecipientPicker(
