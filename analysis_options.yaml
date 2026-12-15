@@ -1,0 +1,4 @@
+analyzer:
+  exclude:
+    # Xcode stages plugin sources (including their own tests) during iOS builds.
+    - 'build/ios/SourcePackages/**'

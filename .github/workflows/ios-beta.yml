@@ -8,6 +8,7 @@ on:
       - 'lib/**'
       - 'assets/**'
       - 'pubspec.*'
+      - 'analysis_options.yaml'
       - 'tool/macos_beta_check.sh'
       - 'tool/*ios_bundle.py'
       - 'test/**'
@@ -62,7 +63,7 @@ jobs:
           bash tool/macos_beta_check.sh simulator
       - name: Analyze
         if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
-        run: flutter analyze --no-pub
+        run: flutter analyze --no-pub lib test
       - name: Test
         if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
         run: flutter test --no-pub --concurrency=2 -r expanded
