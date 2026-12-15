@@ -5,21 +5,22 @@ import 'package:gal/gal.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'theme.dart';
+import 'chat_photo.dart';
 
 class PhotoViewer extends StatefulWidget {
   const PhotoViewer({
     this.asset,
     this.mediaId,
-    this.loadMedia,
+    this.photos,
     required this.author,
     this.time,
     this.canForward = false,
     super.key,
-  }) : assert(asset != null || (mediaId != null && loadMedia != null));
+  }) : assert(asset != null || (mediaId != null && photos != null));
 
   final String? asset;
   final String? mediaId;
-  final Future<Uri> Function(String)? loadMedia;
+  final PhotoLoader? photos;
   final String author;
   final String? time;
   final bool canForward;
@@ -37,8 +38,9 @@ class _PhotoViewerState extends State<PhotoViewer> {
     try {
       final ByteData data;
       if (widget.mediaId case final id?) {
-        final url = await widget.loadMedia!(id);
-        data = await NetworkAssetBundle(url).load(url.toString());
+        final bytes = await widget.photos!.load(id, manual: true);
+        if (!mounted) return;
+        data = ByteData.sublistView(bytes);
       } else {
         data = await rootBundle.load(widget.asset!);
       }
@@ -77,9 +79,10 @@ class _PhotoViewerState extends State<PhotoViewer> {
                       fit: BoxFit.contain,
                       semanticLabel: 'Фотография',
                     )
-                  : ServerImage(
+                  : ChatPhoto(
                       id: widget.mediaId!,
-                      loadMedia: widget.loadMedia!,
+                      loader: widget.photos!,
+                      manual: true,
                       fit: BoxFit.contain,
                       semanticLabel: 'Фотография',
                       fallback: const Center(child: Icon(Icons.image_outlined)),

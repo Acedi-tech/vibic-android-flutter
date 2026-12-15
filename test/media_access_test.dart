@@ -7,6 +7,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:vibic_flutter_preview/chat_api.dart';
+import 'package:vibic_flutter_preview/chat_photo.dart';
+import 'package:vibic_flutter_preview/chat_playback.dart';
 import 'package:vibic_flutter_preview/chat_realtime.dart';
 import 'package:vibic_flutter_preview/chat_upload.dart';
 import 'package:vibic_flutter_preview/demo_chats.dart';
@@ -162,6 +164,138 @@ void main() {
       'frame',
     );
   });
+  test('preview requires Wi-Fi even after resolving the URL, manual download works on cellular', () async {
+    final transport = StreamController<bool>.broadcast(sync: true);
+    final network = PhotoNetwork(network: transport.stream);
+    void listen() {}
+    network.addListener(listen);
+    addTearDown(() async {
+      network.removeListener(listen);
+      await transport.close();
+    });
+    var gets = 0, checks = 0;
+    final granted = Completer<Uri>();
+    final api = await _session((r) async {
+      expect(r.headers['authorization'], isNull);
+      expect(r.followRedirects, isFalse);
+      expect(r.url.toString(), _url);
+      gets++;
+      return http.Response.bytes([1, 2, 3], 200);
+    });
+    final loader = PhotoLoader(api, (id) async {
+      checks++;
+      return granted.future;
+    }, network: network);
+    await expectLater(loader.load('pic', manual: false), fails);
+    expect(checks, 0);
+    transport.add(true);
+    final pending = loader.load('pic', manual: false);
+    expect(checks, 1);
+    transport.add(false);
+    granted.complete(Uri.parse(_url));
+    await expectLater(pending, fails);
+    expect(gets, 0);
+    expect(await loader.load('pic', manual: true), [1, 2, 3]);
+    transport.add(true);
+    expect(await loader.load('pic', manual: false), [1, 2, 3]);
+    expect([checks, gets], [3, 2]);
+  });
+
+  test(
+    'revocation while fetching a photo discards bytes and redirects never open',
+    () async {
+      final started = Completer<void>(), response = Completer<http.Response>();
+      var calls = 0;
+      final api = await _session((r) async {
+        calls++;
+        if (calls == 1) {
+          started.complete();
+          return response.future;
+        }
+        return http.Response(
+          '',
+          302,
+          headers: {'location': 'https://elsewhere.invalid'},
+        );
+      });
+      final loader = PhotoLoader(api, (_) async => Uri.parse(_url));
+      final pending = loader.load('pic', manual: true);
+      await started.future;
+      loader.invalidate();
+      response.complete(http.Response.bytes([1], 200));
+      await expectLater(pending, fails);
+      await expectLater(loader.load('pic', manual: true), fails);
+      expect(calls, 2);
+    },
+  );
+
+  test(
+    'pausing while resolving a voice URL never starts a player in background',
+    () async {
+      final resolving = Completer<void>();
+      final link = Completer<Uri>();
+      var errors = 0;
+      final playback = ChatPlayback(
+        onError: () {
+          errors++;
+        },
+        loadMedia: (id) async {
+          resolving.complete();
+          return link.future;
+        },
+      );
+      addTearDown(playback.dispose);
+      final pending = playback.toggle(
+        const PreviewMessage(
+          'note',
+          '11:02',
+          type: MessageType.voice,
+          mediaId: 'note',
+        ),
+      );
+      await resolving.future;
+      await playback.pause();
+      link.complete(Uri.parse(_url));
+      await pending;
+      expect(playback.active, isNull);
+      expect(errors, 0);
+      expect(playback.playing, isFalse);
+    },
+  );
+
+  test('queued previews stop on network change before more authorization or storage calls', () async {
+    final transport = StreamController<bool>.broadcast(sync: true);
+    final network = PhotoNetwork(network: transport.stream);
+    void listen() {}
+    network.addListener(listen);
+    addTearDown(() async {
+      network.removeListener(listen);
+      await transport.close();
+    });
+    final gates = [Completer<Uri>(), Completer<Uri>()];
+    var checks = 0;
+    final api = await _session(
+      (r) async => throw StateError('Storage must not be reached'),
+    );
+    final loader = PhotoLoader(
+      api,
+      (id) => gates[checks++].future,
+      network: network,
+    );
+    transport.add(true);
+    final requests = List.generate(
+      8,
+      (i) => expectLater(loader.load('photo-$i', manual: false), fails),
+    );
+    expect(checks, 2);
+    transport.add(false);
+    for (final gate in gates) {
+      gate.complete(Uri.parse(_url));
+    }
+    await Future.wait(requests);
+    expect(checks, 2);
+  });
+
   Future<File> sample() async {
     final dir = await Directory.systemTemp.createTemp('vibic-test-media-');
     addTearDown(() => dir.delete(recursive: true));

@@ -4,6 +4,7 @@ import 'package:qr_flutter/qr_flutter.dart';
 
 import 'demo_chats.dart';
 import 'photo_viewer.dart';
+import 'chat_photo.dart';
 import 'theme.dart';
 import 'vibic_api.dart';
 
@@ -26,11 +27,13 @@ class ContactProfileScreen extends StatefulWidget {
     required this.onContactChanged,
     required this.onMuteChanged,
     required this.onFindMessage,
+    this.photos,
     this.loadMedia,
     this.online,
     super.key,
   });
 
+  final PhotoLoader? photos;
   final PreviewChat chat;
   final bool? online;
   final List<PreviewMessage> messages;
@@ -98,7 +101,7 @@ class _ContactProfileScreenState extends State<ContactProfileScreen> {
       MaterialPageRoute<void>(
         builder: (_) => PhotoViewer(
           mediaId: id,
-          loadMedia: widget.loadMedia,
+          photos: widget.photos,
           author: widget.chat.name,
           time: time,
         ),
@@ -181,7 +184,7 @@ class _ContactProfileScreenState extends State<ContactProfileScreen> {
                     children: [
                       InkWell(
                         customBorder: const CircleBorder(),
-                        onTap: widget.loadMedia != null && avatarId != null
+                        onTap: widget.photos != null && avatarId != null
                             ? () => _showServerPhoto(avatarId)
                             : avatar == null
                             ? null
@@ -417,7 +420,7 @@ class _ContactProfileScreenState extends State<ContactProfileScreen> {
         (message) =>
             message.type == MessageType.photo && message.mediaId != null,
       );
-      if (widget.loadMedia case final loadMedia? when serverPhotos.isNotEmpty) {
+      if (widget.photos case final photos? when serverPhotos.isNotEmpty) {
         return GridView.count(
           crossAxisCount: 4,
           crossAxisSpacing: 2,
@@ -429,9 +432,9 @@ class _ContactProfileScreenState extends State<ContactProfileScreen> {
               InkWell(
                 onTap: () =>
                     _showServerPhoto(message.mediaId!, time: message.time),
-                child: ServerImage(
+                child: ChatPhoto(
                   id: message.mediaId!,
-                  loadMedia: loadMedia,
+                  loader: photos,
                   fit: BoxFit.cover,
                   semanticLabel: 'Фото',
                   fallback: const ColoredBox(color: Colors.black12),

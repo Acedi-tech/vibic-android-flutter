@@ -277,3 +277,65 @@ extension MediaUploads on VibicApi {
     }
   }
 }
+
+extension PhotoDownloads on VibicApi {
+  /// Only a signed HTTPS destination, no API credentials and no redirects.
+  Future<Uint8List> downloadPhoto(Uri link, Future<void> cancelled) async {
+    const invalid = VibicProblem('Не удалось загрузить фото.');
+    if (mediaEndpoint(link.toString()) == null) throw invalid;
+    final generation = sessionGeneration;
+    _checkSession(generation);
+    final abort = Completer<void>();
+    void stop() {
+      if (!abort.isCompleted) abort.complete();
+    }
+
+    sessionExpired.addListener(stop);
+    unawaited(cancelled.then((_) => stop()));
+    void check() {
+      _checkSession(generation);
+      if (abort.isCompleted) throw invalid;
+    }
+
+    Future<Uint8List> fetch() async {
+      final request = http.AbortableRequest(
+        'GET',
+        link,
+        abortTrigger: abort.future,
+      )..followRedirects = false;
+      final response = await _client.send(request);
+      final length = response.contentLength;
+      if (response.statusCode != 200 ||
+          (length != null && length > PhotoCache.maxPhoto)) {
+        stop();
+        await response.stream.listen(null, onError: (Object _) {}).cancel();
+        throw invalid;
+      }
+      final bytes = BytesBuilder(copy: false);
+      await for (final chunk in response.stream) {
+        check();
+        if (bytes.length + chunk.length > PhotoCache.maxPhoto) {
+          stop();
+          throw invalid;
+        }
+        bytes.add(chunk);
+      }
+      check();
+      if (bytes.isEmpty) throw invalid;
+      return bytes.takeBytes();
+    }
+
+    try {
+      return await fetch().timeout(const Duration(seconds: 45));
+    } on TimeoutException {
+      stop();
+      throw invalid;
+    } on http.ClientException {
+      throw invalid;
+    } on IOException {
+      throw invalid;
+    } finally {
+      sessionExpired.removeListener(stop);
+    }
+  }
+}

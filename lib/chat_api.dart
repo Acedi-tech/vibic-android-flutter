@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'chat_realtime.dart';
+import 'chat_photo.dart';
 import 'history_cache.dart';
 import 'demo_chats.dart';
 import 'phone_numbers.dart';
@@ -39,6 +40,7 @@ class ChatApi {
   ChatApi(this.api) : realtime = api.hasRealtime ? ChatRealtime(api) : null;
 
   final VibicApi api;
+  late final photos = PhotoLoader(api, mediaUrl);
   final ChatRealtime? realtime;
   HistoryCache? get local =>
       api.activeSession == null ? null : api.historyCache;
@@ -53,6 +55,7 @@ class ChatApi {
             frame.payload['cleared_seq'] is int &&
             frame.payload['cleared_seq'] > 0)) {
       _mediaRevision++;
+      photos.invalidate();
     }
     final cache = local;
     final id = frame.chatId;
@@ -557,6 +560,7 @@ class ChatApi {
         );
         _accessRevision[id] = (_accessRevision[id] ?? 0) + 1;
         _mediaRevision++;
+        photos.invalidate();
         await local?.revoke(id);
       });
 

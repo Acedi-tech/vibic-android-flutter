@@ -13,11 +13,13 @@ import io.flutter.plugin.common.StandardMethodCodec
 class MainActivity : FlutterActivity() {
     private var keyboardEvents: EventChannel.EventSink? = null
     private var keyboardTarget: Int? = null
+    private var media: MediaNetwork? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         // PackageManager may wait on Binder. Keep the UI responsive during the probe.
         val messenger = flutterEngine.dartExecutor.binaryMessenger
+        media = MediaNetwork(applicationContext, messenger)
         val packages = applicationContext.packageManager
         MethodChannel(
             messenger, "vibic/push", StandardMethodCodec.INSTANCE,
@@ -42,6 +44,12 @@ class MainActivity : FlutterActivity() {
                     keyboardEvents = null
                 }
             })
+    }
+
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        media?.close()
+        media = null
+        super.cleanUpFlutterEngine(flutterEngine)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {

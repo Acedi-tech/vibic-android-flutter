@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:uuid/uuid.dart';
 
 import 'chat_api.dart';
+import 'chat_photo.dart';
 import 'chat_playback.dart';
 import 'chat_read_cursor.dart';
 import 'chat_realtime.dart';
@@ -922,6 +923,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
             contactAdded: _contactPreferences.added,
             muted: _muted,
             loadMedia: widget.api?.mediaUrl,
+            photos: widget.api?.photos,
             onContactChanged: widget.api == null
                 ? (value) => _contactPreferences.added = value
                 : null,
@@ -957,7 +959,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
               ? 'assets/${message.fullImage ?? message.content}'
               : null,
           mediaId: message.mediaId,
-          loadMedia: widget.api?.mediaUrl,
+          photos: widget.api?.photos,
           author:
               message.forwardedFrom ??
               (message.outgoing ? 'Вы' : widget.chat.name),
@@ -1236,7 +1238,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
           onActions: () => _actions(index),
           playback: _playback,
           onOpenPhoto: () => _openPhoto(_messages[index]),
-          loadMedia: widget.api?.mediaUrl,
+          photos: widget.api?.photos,
         ),
       );
       final result = <Widget>[
@@ -1686,13 +1688,13 @@ class _MessageBubble extends StatelessWidget {
     required this.receipt,
     required this.playback,
     required this.onOpenPhoto,
-    this.loadMedia,
+    this.photos,
   });
   final Widget? receipt;
   final VoidCallback onActions;
   final ChatPlayback playback;
   final VoidCallback onOpenPhoto;
-  final Future<Uri> Function(String)? loadMedia;
+  final PhotoLoader? photos;
 
   final PreviewMessage message;
 
@@ -1709,7 +1711,7 @@ class _MessageBubble extends StatelessWidget {
               message,
               onTap: onOpenPhoto,
               receipt: receipt,
-              loadMedia: loadMedia,
+              photos: photos,
             ),
           ),
           MessageType.voice => SizedBox(
@@ -1825,14 +1827,14 @@ class _PhotoMessage extends StatelessWidget {
   const _PhotoMessage(
     this.message, {
     required this.onTap,
-    this.loadMedia,
+    this.photos,
     this.receipt,
   });
   final Widget? receipt;
 
   final PreviewMessage message;
   final VoidCallback onTap;
-  final Future<Uri> Function(String)? loadMedia;
+  final PhotoLoader? photos;
 
   @override
   Widget build(BuildContext context) {
@@ -1847,15 +1849,15 @@ class _PhotoMessage extends StatelessWidget {
           children: [
             GestureDetector(
               onTap: onTap,
-              child: message.mediaId == null || loadMedia == null
+              child: message.mediaId == null || photos == null
                   ? Image.asset(
                       image,
                       fit: BoxFit.cover,
                       semanticLabel: 'Фото из переписки',
                     )
-                  : ServerImage(
+                  : ChatPhoto(
                       id: message.mediaId!,
-                      loadMedia: loadMedia!,
+                      loader: photos!,
                       fit: BoxFit.cover,
                       semanticLabel: 'Фото из переписки',
                       fallback: ColoredBox(

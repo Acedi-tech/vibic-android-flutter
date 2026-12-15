@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 import 'history_cache.dart';
 import 'keyboard_target.dart';
 import 'login.dart';
+import 'photo_cache.dart';
 import 'session_home.dart';
 import 'theme.dart';
 import 'vibic_api.dart';
@@ -24,7 +25,7 @@ Future<void> main() async {
   runApp(
     VibicApp(
       keyboardTargets: keyboardTargets,
-      api: VibicApi(historyCache: HistoryCache()),
+      api: VibicApi(historyCache: HistoryCache(photos: PhotoCache())),
     ),
   );
 }

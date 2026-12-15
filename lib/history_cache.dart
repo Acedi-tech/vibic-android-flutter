@@ -8,6 +8,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:sqflite/sqflite.dart';
 
 import 'demo_chats.dart';
+import 'photo_cache.dart';
 
 class HistoryWindow {
   const HistoryWindow(
@@ -28,11 +29,13 @@ typedef _Header = ({int cursor, int cleared, String handle});
 /// Cached data cannot establish membership or authenticate an offline session.
 class HistoryCache {
   HistoryCache({
+    this.photos,
     this.factory,
     this.directory,
     this.keys = const FlutterSecureStorage(),
     this.onError,
   });
+  final PhotoCache? photos;
   final DatabaseFactory? factory;
   final String? directory;
   final FlutterSecureStorage keys;
@@ -106,7 +109,8 @@ class HistoryCache {
       _scope = scope;
       final name = _keyName(server);
       final stored = await keys.read(key: name, iOptions: _ios);
-      if (stored == null || !stored.startsWith('$scope.')) {
+      final reset = stored == null || !stored.startsWith('$scope.');
+      if (reset) {
         // This client supports one active account per endpoint.
         await db.delete('windows');
         final key = await _cipher.newSecretKey();
@@ -119,6 +123,7 @@ class HistoryCache {
       } else {
         _key = SecretKey(base64Decode(stored.substring(scope.length + 1)));
       }
+      await photos?.bind(server, scope, _key!, reset: reset);
       for (final row in await db.query(
         'windows',
         columns: ['handle', 'header'],
@@ -352,6 +357,7 @@ class HistoryCache {
 
   Future<void> _detach() async {
     final db = _db;
+    photos?.close();
     _db = null;
     _key = null;
     _scope = null;
@@ -374,6 +380,7 @@ class HistoryCache {
     await _run(() async {
       try {
         await _detach();
+        await photos?.erase(server);
         await (factory ?? databaseFactory).deleteDatabase(await _path(server));
       } finally {
         await keys.delete(key: _keyName(server), iOptions: _ios);
