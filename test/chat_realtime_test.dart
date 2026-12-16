@@ -45,6 +45,44 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   testWidgets(
+    'a live socket still reconciles missed chat previews once a minute',
+    (t) async {
+      final base = Uri.parse('https://preview.vibic.invalid/v2');
+      FlutterSecureStorage.setMockInitialValues({'vibic.refresh.$base': 'old'});
+      final socket = _TestWebSocket();
+      final api = VibicApi(
+        baseUrl: base,
+        socketConnector: (_) async => socket,
+        client: MockClient(
+          (r) async => switch (r.url.path) {
+            '/v2/auth/refresh' => _json(_tokens),
+            '/v2/me' => _json({'id': 'me'}),
+            '/v2/realtime/ticket' => _json({'ticket': 't'}, 201),
+            _ => throw StateError(r.url.path),
+          },
+        ),
+      );
+      await api.restoreSession();
+      final live = ChatRealtime(api);
+      final updates = <bool>[];
+      live.events.listen((n) {
+        if (n is RealtimeSync) updates.add(n.refreshChats);
+      });
+      live.start();
+      await t.pump();
+      expect(updates, [true]);
+      for (var i = 0; i < 3; i++) {
+        await t.pump(const Duration(seconds: 20));
+      }
+      live.stop();
+      live.dispose();
+      expect(updates, [true, false, false, true]);
+      await t.pump(const Duration(minutes: 1));
+      expect(updates, hasLength(4));
+    },
+  );
+
+  testWidgets(
     'open chat receives live messages and reconciles after a gap and a reconnect',
     (tester) async {
       tester.view.devicePixelRatio = 1;

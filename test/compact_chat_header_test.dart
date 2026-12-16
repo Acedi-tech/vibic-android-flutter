@@ -66,7 +66,7 @@ void main() {
         addTearDown(t.view.resetViewInsets);
         final list = find.byType(ListView);
         final controller = t.widget<ListView>(list).controller!;
-        controller.jumpTo(480);
+        controller.jumpTo(fromProfile ? 85 : 480);
         await t.pumpAndSettle();
         final row = [for (var i = 0; i < 45; i++) find.text('Сообщение $i')]
             .firstWhere(
@@ -101,9 +101,16 @@ void main() {
         await tap(find.byTooltip('Очистить поиск'));
         expect(t.getTopLeft(row).dy, closeTo(y, 1));
         expect(controller.position, same(pos));
+        if (fromProfile) {
+          // Android keeps the IME visible while the search route pops.
+          await tap(find.byTooltip('Назад').last);
+          expect(controller.offset, closeTo(85, 1));
+          t.view.viewInsets = const FakeViewPadding(bottom: 155);
+          await t.pump();
+        }
         t.view.resetViewInsets();
         await t.pumpAndSettle();
-        await tap(find.byTooltip('Назад').last);
+        if (!fromProfile) await tap(find.byTooltip('Назад').last);
         expect(t.getTopLeft(row).dy, closeTo(y, 1));
         expect(controller.position, same(pos));
         expect(find.byTooltip('Меню чата'), findsOneWidget);

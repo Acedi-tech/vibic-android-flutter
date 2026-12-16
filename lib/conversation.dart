@@ -98,6 +98,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
   double _composerInset = 0;
   double _headerInset = 0;
   double? _searchInset;
+  bool _closingSearchIme = false;
   late int _readByOthers = widget.chat.readByOthers;
   final _messageKeys = <Object, GlobalKey>{};
   final _realtimeChanges = SplayTreeMap<int, ChatMessageChange>();
@@ -138,6 +139,9 @@ class _ConversationScreenState extends State<ConversationScreen> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    if (_closingSearchIme && MediaQuery.viewInsetsOf(context).bottom == 0) {
+      _closingSearchIme = false;
+    }
     final visible = ModalRoute.isCurrentOf(context) == true;
     if (_chatVisible && !visible) unawaited(_playback.pause());
     _chatVisible = visible;
@@ -236,6 +240,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
           _leaving ||
           _reads == null ||
           !_historyReady ||
+          _realtimeChanges.isNotEmpty ||
           _recorder.type != null ||
           ModalRoute.of(context)?.isCurrent != true ||
           WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed)
@@ -626,7 +631,12 @@ class _ConversationScreenState extends State<ConversationScreen> {
           (frame.payload['user_id'] as String).isNotEmpty &&
           frame.payload['seq'] is int) {
         final seq = frame.payload['seq'] as int;
-        if (seq > _readByOthers) setState(() => _readByOthers = seq);
+        if (frame.payload['user_id'] ==
+            widget.api?.api.activeSession?.account) {
+          _reads?.confirm(seq);
+        } else if (seq > _readByOthers) {
+          setState(() => _readByOthers = seq);
+        }
         return;
       }
       if (frame.type == 'chat.updated') {
@@ -1128,7 +1138,14 @@ class _ConversationScreenState extends State<ConversationScreen> {
       );
     } finally {
       closed = true;
-      if (mounted) setState(() => _searchInset = null);
+      if (mounted) {
+        // On Android the search route can disappear before its keyboard.
+        // A transient resize here clamps the reversed list near the bottom.
+        setState(() {
+          _closingSearchIme = MediaQuery.viewInsetsOf(context).bottom > 0;
+          _searchInset = null;
+        });
+      }
     }
   }
 
@@ -1547,9 +1564,12 @@ class _ConversationScreenState extends State<ConversationScreen> {
     final server = widget.api;
     final canSend = _canSend && !_blocked;
     final hasAction = _reply != null || _editing != null;
+    final frozenInset =
+        _searchInset ??
+        (_closingSearchIme && !_inputFocus.hasFocus ? 0.0 : null);
     final keyboardInset =
-        _searchInset ?? MediaQuery.viewInsetsOf(context).bottom;
-    final keyboardTarget = _searchInset ?? KeyboardTarget.maybeOf(context);
+        frozenInset ?? MediaQuery.viewInsetsOf(context).bottom;
+    final keyboardTarget = frozenInset ?? KeyboardTarget.maybeOf(context);
     final closedBottom = _closedBottom(context);
     final composerHeight = _inputHeight(context);
     final composer = RepaintBoundary(

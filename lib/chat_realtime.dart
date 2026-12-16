@@ -106,9 +106,12 @@ class ChatRealtime {
     if (_running || _events.isClosed || !_sameSession) return;
     _running = true;
     _retrySeconds = 1;
-    _syncTimer = Timer.periodic(const Duration(seconds: 20), (_) {
+    _syncTimer = Timer.periodic(const Duration(seconds: 20), (timer) {
       if (!_sameSession) return stop();
-      _events.add(RealtimeSync(refreshChats: _socket == null));
+      // Reconcile missed chat previews even if the WebSocket stayed open.
+      _events.add(
+        RealtimeSync(refreshChats: _socket == null || timer.tick % 3 == 0),
+      );
     });
     unawaited(_connect(++_generation));
   }

@@ -220,6 +220,25 @@ class _Scenario {
 }
 
 void main() {
+  testWidgets('out-of-order frames do not acknowledge the missing message', (
+    t,
+  ) async {
+    final s = _Scenario();
+    await s.open(t, items: [_message(1), _message(2)], lastRead: 2);
+    s.chat.emit('message.new', {'message': _message(4)});
+    await t.pumpAndSettle();
+    await t.pump(const Duration(seconds: 2));
+    expect(find.text('message 4'), findsOneWidget);
+    expect(s.reads, isEmpty);
+    s.chat.emit('message.new', {'message': _message(3)});
+    await t.pumpAndSettle();
+    await t.pump(const Duration(seconds: 2));
+    expect(find.text('message 3'), findsOneWidget);
+    expect(find.text('message 4'), findsOneWidget);
+    expect(s.reads, [4]);
+    await s.finish(t);
+  });
+
   testWidgets(
     'glass sits over history but leaves the first unread row visible',
     (t) async {
@@ -467,6 +486,9 @@ void main() {
     );
     expect(find.bySemanticsLabel(RegExp('Отправлено')), findsOneWidget);
     s.chat.emit('read', {'chat_id': 'other', 'user_id': 'user', 'seq': 5});
+    await tester.pumpAndSettle();
+    expect(find.bySemanticsLabel(RegExp('Прочитано')), findsNothing);
+    s.chat.emit('read', {'user_id': 'me', 'seq': 2});
     await tester.pumpAndSettle();
     expect(find.bySemanticsLabel(RegExp('Прочитано')), findsNothing);
     s.chat.emit('read', {'user_id': 'user', 'seq': 2});
