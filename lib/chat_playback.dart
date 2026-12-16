@@ -166,7 +166,7 @@ class VideoNoteBubble extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = VibicPalette.of(context);
-    const fallback = Icon(Icons.videocam_outlined, size: 38);
+    const fallback = SizedBox.expand();
     final thumbnail = message.thumbnailId;
     final label = switch (message.duration) {
       final duration? when duration > Duration.zero => mediaDuration(duration),
@@ -226,6 +226,7 @@ class VideoNoteBubble extends StatelessWidget {
                     tooltip: playing
                         ? 'Пауза видеосообщения'
                         : 'Воспроизвести видеосообщение',
+                    color: colors[VibicColor.playIcon],
                     onPressed: () => playback.toggle(message),
                     icon: Icon(
                       playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
@@ -258,7 +259,7 @@ class VideoNoteBubble extends StatelessWidget {
                                   12,
                                   MediaQuery.sizeOf(context).width / 24,
                                 ),
-                                color: colors[VibicColor.text],
+                                color: colors[VibicColor.onPhotoTimestamp],
                               ),
                             ),
                           ),

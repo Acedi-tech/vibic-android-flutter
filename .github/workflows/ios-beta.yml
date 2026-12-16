@@ -13,17 +13,25 @@ on:
       - 'tool/*ios_bundle.py'
       - 'test/**'
   workflow_dispatch:
+    inputs:
+      runner:
+        description: macOS runner for the unsigned build and simulator
+        type: choice
+        default: macos-26-intel
+        options:
+          - macos-26-intel
+          - macos-26
 
 permissions:
   contents: read
 
 concurrency:
-  group: ios-beta-${{ github.ref }}
+  group: ios-beta-${{ github.ref }}-${{ inputs.runner || 'macos-26-intel' }}
   cancel-in-progress: false
 
 jobs:
   ios:
-    runs-on: macos-26
+    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
     timeout-minutes: 50
     env:
       FLUTTER_SUPPRESS_ANALYTICS: 'true'

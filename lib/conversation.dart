@@ -1291,7 +1291,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
       if (widget.api == null)
         Center(
           child: Text(
-            'Сегодня, 19 ноября',
+            _dateLabel(DateTime.now()),
             style: TextStyle(fontSize: 12, color: colors[VibicColor.mutedText]),
           ),
         ),

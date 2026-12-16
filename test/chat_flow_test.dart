@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:vibic_flutter_preview/chat_recording.dart';
+import 'package:vibic_flutter_preview/chat_playback.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vibic_flutter_preview/conversation.dart';
 import 'package:vibic_flutter_preview/demo_chats.dart';
@@ -13,6 +14,52 @@ import 'package:vibic_flutter_preview/photo_viewer.dart';
 import 'package:vibic_flutter_preview/theme.dart';
 
 void main() {
+  for (final brightness in Brightness.values) {
+    testWidgets(
+      'video note has a single legible control and time on $brightness',
+      (tester) async {
+        final playback = ChatPlayback(onError: () => fail('no autoplay'));
+        addTearDown(playback.dispose);
+        final colors = brightness == Brightness.light
+            ? const VibicPalette.light()
+            : const VibicPalette.dark();
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: vibicTheme(brightness: brightness, palette: colors),
+            home: Center(
+              child: SizedBox.square(
+                dimension: 220,
+                child: VideoNoteBubble(
+                  playback: playback,
+                  message: const PreviewMessage(
+                    'Видеосообщение',
+                    '10:11',
+                    type: MessageType.videoNote,
+                    mediaId: 'clip',
+                    duration: Duration(seconds: 7),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        expect(find.byIcon(Icons.videocam_outlined), findsNothing);
+        final button = tester.widget<IconButton>(find.byType(IconButton));
+        expect(button.color, colors[VibicColor.playIcon]);
+        final time = tester.widget<Text>(find.text('0:07 · 10:11'));
+        final foreground = time.style!.color!;
+        final background = Color.alphaBlend(
+          const Color(0xcb141315),
+          Colors.white,
+        );
+        final contrast =
+            (foreground.computeLuminance() + 0.05) /
+            (background.computeLuminance() + 0.05);
+        expect(contrast, greaterThanOrEqualTo(4.5));
+      },
+    );
+  }
+
   testWidgets('system navigation shows the app background', (tester) async {
     await tester.pumpWidget(const VibicApp());
 
