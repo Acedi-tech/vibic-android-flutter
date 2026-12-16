@@ -10,6 +10,7 @@ import 'vibic_api.dart';
 import 'vibic_link.dart';
 
 part 'message_actions.dart';
+part 'community.dart';
 
 final _usernamePrefix = RegExp(r'^[A-Za-z_][A-Za-z0-9_]{2,31}$');
 
@@ -70,6 +71,8 @@ class ChatApi {
   final ChatRealtime? realtime;
   HistoryCache? get local =>
       api.activeSession == null ? null : api.historyCache;
+  final _communityWrites = <String>{};
+  final _roleRevision = <String, int>{};
   final _checkingMembership = <String>{};
   final _changingMembership = <String>{};
   final _accessRevision = <String, int>{};
@@ -86,6 +89,9 @@ class ChatApi {
     final cache = local;
     final id = frame.chatId;
     if (id == null) return;
+    if (frame.type == 'chat.updated' && frame.payload.containsKey('my_role')) {
+      _roleRevision[id] = (_roleRevision[id] ?? 0) + 1;
+    }
     if (frame.type == 'chat.removed' &&
         const {
           'self_left',
@@ -711,7 +717,7 @@ class ChatApi {
     if (id == null || !validResourceId(id) || chat.type != ChatType.community) {
       throw const VibicProblem('Не удалось проверить доступ к чату.');
     }
-    if (!_changingMembership.add(id)) {
+    if (_communityWrites.contains(id) || !_changingMembership.add(id)) {
       throw const VibicProblem('Дождитесь завершения операции.');
     }
     try {
@@ -788,30 +794,6 @@ class ChatApi {
 
   // A created group is still usable when the invite receipt is incomplete.
   // Never encourage repeating the creation POST in that case.
-  int? _skippedInvites(Object? rows, Set<String> expected) {
-    if (rows is! List || rows.length != expected.length) return null;
-    var skipped = 0;
-    for (final row in rows) {
-      if (row is! VibicJson || !expected.remove(row['user_id'])) return null;
-      switch (row['result']) {
-        case 'sent':
-          if (row['reason'] != null) return null;
-        case 'skipped':
-          if (!const {
-            'blocked',
-            'no_private_chat',
-            'already_member',
-            'already_invited',
-          }.contains(row['reason']))
-            return null;
-          skipped++;
-        default:
-          return null;
-      }
-    }
-    return skipped;
-  }
-
   Future<({PreviewChat chat, int? skipped})> createGroup({
     required String name,
     required String description,
@@ -840,7 +822,10 @@ class ChatApi {
     );
     return (
       chat: _createdChat(result['chat']),
-      skipped: _skippedInvites(result['invites'], ids),
+      skipped: _cardResults(
+        result['invites'],
+        ids,
+      )?.values.where((v) => v != CardResult.sent).length,
     );
   }
 
