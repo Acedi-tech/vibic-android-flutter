@@ -365,7 +365,16 @@ class ChatApi {
       cancellation: cancellation,
     );
     return _decodeChatData(() {
-      if ((json.containsKey('chat_id') && json['chat_id'] != chatId) ||
+      // A success status alone must not remove an unacknowledged draft.
+      final wrongText =
+          message['type'] == 'text' &&
+          (json['type'] != 'text' ||
+              json['is_mine'] != true ||
+              json['content'] != message['content'] ||
+              (json['attachments'] != null &&
+                  (json['attachments'] as List).isNotEmpty));
+      if (wrongText ||
+          (json.containsKey('chat_id') && json['chat_id'] != chatId) ||
           !validResourceId(json['id'] as String) ||
           (json['seq'] as int) <= 0) {
         throw const VibicProblem(

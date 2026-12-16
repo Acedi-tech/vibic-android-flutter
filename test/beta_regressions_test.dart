@@ -520,6 +520,85 @@ void main() {
   });
 
   testWidgets(
+    'D5 keeps the draft and retries the exact request after unrelated acknowledgments',
+    (tester) async {
+      final requests = <String>[];
+      final delivered = <PreviewMessage>[];
+      final api = ChatApi(
+        await _session((r) async {
+          if (r.method != 'POST')
+            return _json({
+              'items': [],
+              'has_more_before': false,
+              'has_more_after': false,
+            });
+          requests.add(utf8.decode(r.bodyBytes));
+          final body = jsonDecode(requests.last);
+          final receipt = {
+            'id': 'm',
+            'seq': 1,
+            'chat_id': 'chat',
+            'type': 'text',
+            'content': body['content'],
+            'is_mine': true,
+          };
+          return _json(switch (requests.length) {
+            1 => {...receipt, 'is_mine': false},
+            2 => {...receipt, 'content': 'Другое сообщение'},
+            3 => {...receipt, 'type': 'system'},
+            4 => {
+              ...receipt,
+              'attachments': [
+                {'id': 'other', 'kind': 'image'},
+              ],
+            },
+            _ => receipt,
+          });
+        }),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: vibicTheme(
+            brightness: Brightness.light,
+            palette: const VibicPalette.light(),
+          ),
+          home: ConversationScreen(
+            chat: const PreviewChat(
+              name: 'Анна',
+              preview: '',
+              time: '',
+              serverId: 'chat',
+              peerId: 'a',
+            ),
+            api: api,
+            sent: const [],
+            onSend: delivered.add,
+            onForward: (_) {},
+            pinnedIndices: [],
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final field = find.byType(TextField);
+      await tester.enterText(field, 'До встречи 👋');
+      await tester.pump();
+      for (var attempt = 0; attempt < 5; attempt++) {
+        expect(
+          tester.widget<TextField>(field).controller!.text,
+          'До встречи 👋',
+        );
+        expect(delivered, isEmpty);
+        await tester.tap(find.byTooltip('Отправить'));
+        await tester.pumpAndSettle();
+      }
+      expect(requests, hasLength(5));
+      expect(requests.toSet(), hasLength(1));
+      expect(delivered.single.content, 'До встречи 👋');
+      expect(tester.widget<TextField>(field).controller!.text, isEmpty);
+    },
+  );
+
+  testWidgets(
     'blocked send hides the composer until new rights arrive and preserves the draft',
     (tester) async {
       var sends = 0;
