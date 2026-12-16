@@ -212,6 +212,10 @@ class AssetIcon extends StatelessWidget {
     'record-video-lock': VibicColor.accent,
     'record-video-pause': VibicColor.accent,
     'pin': VibicColor.pinIcon,
+    'profile-back': VibicColor.backIcon,
+    'profile-search': VibicColor.backIcon,
+    'profile-chat': VibicColor.backIcon,
+    'profile-bell': VibicColor.backIcon,
     'play': VibicColor.playIcon,
     'plus': VibicColor.composeIcon,
     'search': VibicColor.searchIcon,
@@ -229,13 +233,14 @@ class AssetIcon extends StatelessWidget {
   Widget build(BuildContext context) {
     final role = _colors[name];
     final palette = VibicPalette.of(context);
-    final accountInk =
-        name.startsWith('account-') &&
+    final lightAccent =
+        (name.startsWith('account-') ||
+            (name.startsWith('profile-') && role == null)) &&
         name != 'account-camera' &&
         Theme.of(context).brightness == Brightness.light;
     final color =
         tint ??
-        (accountInk
+        (lightAccent
             ? palette[VibicColor.accent]
             : role == null
             ? null

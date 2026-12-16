@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:vibic_flutter_preview/compact_chat_header.dart';
 import 'package:vibic_flutter_preview/conversation.dart';
@@ -49,6 +50,54 @@ Future<void> openChat(
 
 void main() {
   for (final b in Brightness.values) {
+    testWidgets(
+      'profile controls have contrasting icons on both surfaces in ${b.name}',
+      (t) async {
+        await openChat(t, demoChats.first, brightness: b);
+        await t.tap(find.text(demoChats.first.name));
+        await t.pumpAndSettle();
+        final palette = b == Brightness.light
+            ? const VibicPalette.light()
+            : const VibicPalette.dark();
+        final ink = palette[VibicColor.backIcon];
+        for (final key in [
+          'profile-back',
+          'profile-search',
+          'profile-chat',
+          'profile-bell',
+        ]) {
+          final asset = find.byWidgetPredicate(
+            (w) => w is AssetIcon && w.name == key,
+          );
+          final svg = t.widget<SvgPicture>(
+            find.descendant(of: asset, matching: find.byType(SvgPicture)),
+          );
+          expect(
+            svg.colorFilter,
+            ColorFilter.mode(ink, BlendMode.srcIn),
+            reason: key,
+          );
+          final surface =
+              palette[key == 'profile-back' || key == 'profile-search'
+                  ? VibicColor.chatMenu
+                  : VibicColor.surface];
+          final a = ink.computeLuminance() + .05;
+          final bkg = surface.computeLuminance() + .05;
+          expect(
+            a > bkg ? a / bkg : bkg / a,
+            greaterThanOrEqualTo(4.5),
+            reason: key,
+          );
+        }
+        await t.tap(find.text('Звук'));
+        await t.pumpAndSettle();
+        expect(
+          t.widget<Icon>(find.byIcon(Icons.notifications_off_outlined)).color,
+          ink,
+        );
+        expect(find.text('Без звука'), findsOneWidget);
+      },
+    );
     testWidgets(
       '06 centers the peer below the cutout and opens the profile in ${b.name}',
       (t) async {

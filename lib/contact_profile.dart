@@ -309,7 +309,11 @@ class _ContactProfileScreenState extends State<ContactProfileScreen> {
                           tooltip: 'Меню профиля',
                           padding: EdgeInsets.zero,
                           offset: const Offset(0, 48),
-                          icon: const Icon(Icons.more_vert, size: 20),
+                          icon: Icon(
+                            Icons.more_vert,
+                            size: 20,
+                            color: colors[VibicColor.backIcon],
+                          ),
                           itemBuilder: (_) => [
                             if (chat.username case final username?
                                 when username.trim().isNotEmpty)
@@ -364,8 +368,9 @@ class _ContactProfileScreenState extends State<ContactProfileScreen> {
                       child: _ProfileAction(
                         label: _muted ? 'Без звука' : 'Звук',
                         icon: _muted
-                            ? const Icon(
+                            ? Icon(
                                 Icons.notifications_off_outlined,
+                                color: colors[VibicColor.backIcon],
                                 size: 19,
                               )
                             : const AssetIcon('profile-bell', 19),

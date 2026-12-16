@@ -96,6 +96,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
   // A normal list refresh must not invalidate an in-flight upload.
   int _sendPermissionRevision = 0;
   double _composerInset = 0;
+  double _headerInset = 0;
   late int _readByOthers = widget.chat.readByOthers;
   final _messageKeys = <Object, GlobalKey>{};
   final _realtimeChanges = SplayTreeMap<int, ChatMessageChange>();
@@ -252,7 +253,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
         unawaited(_loadHistory(newer: true));
       }
       final bottom = viewport.size.height - _composerInset;
-      if (bottom <= 0) return;
+      if (bottom <= _headerInset) return;
       // Cached ListView children exist outside the painted viewport too.
       for (var i = _messages.length - 1; i >= 0; i--) {
         final message = _messages[i];
@@ -263,7 +264,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
         if (row is! RenderBox || !row.attached || !row.hasSize) continue;
         final top = row.localToGlobal(Offset.zero, ancestor: viewport).dy;
         final height = row.size.height - _messageSpacing(i);
-        if (top < bottom && top + height > 0) {
+        if (top < bottom && top + height > _headerInset) {
           _reads!.show(seq);
           break;
         }
@@ -1570,6 +1571,35 @@ class _ConversationScreenState extends State<ConversationScreen> {
         widget.previewHeader &&
         _view.type == ChatType.personal &&
         !_view.isChannel;
+    // Keep the pinned strip and its actions in the normal column.
+    final overlay = compact && widget.pinnedIndices.isEmpty;
+    final headerInset = overlay ? CompactChatHeader.height(context) : 0.0;
+    final header = IgnorePointer(
+      ignoring: recording,
+      child: AnimatedOpacity(
+        opacity: recording && _recorder.video ? .16 : 1,
+        duration: MediaQuery.disableAnimationsOf(context)
+            ? Duration.zero
+            : const Duration(milliseconds: 160),
+        child: ValueListenableBuilder<bool>(
+          valueListenable: _online,
+          builder: (_, online, _) => _ConversationHeader(
+            _view,
+            compact: compact,
+            onMenu: widget.space == null && server == null ? null : _menu,
+            muted: _muted,
+            online: online,
+            onOpenProfile:
+                widget.space != null || widget.chat.type == ChatType.personal
+                ? _openProfile
+                : null,
+            onRefresh: server == null ? null : _loadHistory,
+            refreshing: _loadingHistory || _sending,
+            loadMedia: server?.mediaUrl,
+          ),
+        ),
+      ),
+    );
     const clearance = _inputGap;
 
     Widget layout(double inset, Widget composer) {
@@ -1588,7 +1618,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
                 Expanded(
                   child: IgnorePointer(
                     ignoring: recording,
-                    child: _history(colors, composerInset),
+                    child: _history(colors, composerInset, headerInset),
                   ),
                 ),
                 // Reserve the hint's actual height for the last bubble, then
@@ -1693,116 +1723,95 @@ class _ConversationScreenState extends State<ConversationScreen> {
             minimum: compact ? EdgeInsets.zero : const EdgeInsets.only(top: 45),
             insetBottom: false,
             resizeForKeyboard: false,
-            child: Column(
+            child: Stack(
+              fit: StackFit.expand,
               children: [
-                IgnorePointer(
-                  ignoring: recording,
-                  child: AnimatedOpacity(
-                    opacity: recording && _recorder.video ? .16 : 1,
-                    duration: MediaQuery.disableAnimationsOf(context)
-                        ? Duration.zero
-                        : const Duration(milliseconds: 160),
-                    child: ValueListenableBuilder<bool>(
-                      valueListenable: _online,
-                      builder: (_, online, _) => _ConversationHeader(
-                        _view,
-                        compact: compact,
-                        onMenu: widget.space == null && server == null
-                            ? null
-                            : _menu,
-                        muted: _muted,
-                        online: online,
-                        onOpenProfile:
-                            widget.space != null ||
-                                widget.chat.type == ChatType.personal
-                            ? _openProfile
-                            : null,
-                        onRefresh: server == null ? null : _loadHistory,
-                        refreshing: _loadingHistory || _sending,
-                        loadMedia: server?.mediaUrl,
+                Column(
+                  children: [
+                    if (!overlay) header,
+                    if (widget.pinnedIndices.isNotEmpty)
+                      ListTile(
+                        dense: true,
+                        tileColor: colors[VibicColor.surface],
+                        leading: const AssetIcon('pin', 18),
+                        title: Text(
+                          widget.pinnedIndices.length == 1
+                              ? 'Закреплённое сообщение'
+                              : 'Закреплённые · ${_shownPin + 1} из ${widget.pinnedIndices.length}',
+                          style: TextStyle(color: colors[VibicColor.accent]),
+                        ),
+                        subtitle: Text(
+                          _messages[widget.pinnedIndices[_shownPin]].preview,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        onTap: () {
+                          _showMessage(widget.pinnedIndices[_shownPin]);
+                          setState(
+                            () => _shownPin =
+                                (_shownPin + 1) % widget.pinnedIndices.length,
+                          );
+                        },
+                        trailing: IconButton(
+                          tooltip: 'Открепить сообщение',
+                          icon: const Icon(Icons.close, size: 18),
+                          onPressed: () =>
+                              _togglePin(widget.pinnedIndices[_shownPin]),
+                        ),
+                      ),
+                    Expanded(
+                      child: TweenAnimationBuilder<double>(
+                        tween: Tween(end: keyboardTarget ?? keyboardInset),
+                        duration:
+                            keyboardTarget != null ||
+                                MediaQuery.disableAnimationsOf(context)
+                            ? Duration.zero
+                            : const Duration(milliseconds: 55),
+                        curve: Curves.easeOutCubic,
+                        child: composer,
+                        builder: (context, animatedInset, composer) {
+                          final inset =
+                              keyboardTarget ??
+                              animatedInset
+                                  .clamp(
+                                    math.max(0.0, keyboardInset - clearance),
+                                    keyboardInset + clearance,
+                                  )
+                                  .toDouble();
+                          return layout(inset, composer!);
+                        },
                       ),
                     ),
-                  ),
-                ),
-                if (widget.pinnedIndices.isNotEmpty)
-                  ListTile(
-                    dense: true,
-                    tileColor: colors[VibicColor.surface],
-                    leading: const AssetIcon('pin', 18),
-                    title: Text(
-                      widget.pinnedIndices.length == 1
-                          ? 'Закреплённое сообщение'
-                          : 'Закреплённые · ${_shownPin + 1} из ${widget.pinnedIndices.length}',
-                      style: TextStyle(color: colors[VibicColor.accent]),
-                    ),
-                    subtitle: Text(
-                      _messages[widget.pinnedIndices[_shownPin]].preview,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    onTap: () {
-                      _showMessage(widget.pinnedIndices[_shownPin]);
-                      setState(
-                        () => _shownPin =
-                            (_shownPin + 1) % widget.pinnedIndices.length,
-                      );
-                    },
-                    trailing: IconButton(
-                      tooltip: 'Открепить сообщение',
-                      icon: const Icon(Icons.close, size: 18),
-                      onPressed: () =>
-                          _togglePin(widget.pinnedIndices[_shownPin]),
-                    ),
-                  ),
-                Expanded(
-                  child: TweenAnimationBuilder<double>(
-                    tween: Tween(end: keyboardTarget ?? keyboardInset),
-                    duration:
-                        keyboardTarget != null ||
-                            MediaQuery.disableAnimationsOf(context)
-                        ? Duration.zero
-                        : const Duration(milliseconds: 55),
-                    curve: Curves.easeOutCubic,
-                    child: composer,
-                    builder: (context, animatedInset, composer) {
-                      final inset =
-                          keyboardTarget ??
-                          animatedInset
-                              .clamp(
-                                math.max(0.0, keyboardInset - clearance),
-                                keyboardInset + clearance,
-                              )
-                              .toDouble();
-                      return layout(inset, composer!);
-                    },
-                  ),
-                ),
-                if (_reader || _blocked)
-                  SafeArea(
-                    top: false,
-                    child: Padding(
-                      padding: const EdgeInsets.all(12),
-                      child: SizedBox(
-                        width: double.infinity,
-                        child: FilledButton.tonal(
-                          onPressed: _blocked
-                              ? () => setState(
-                                  () => widget.space!.blocked.remove(
-                                    widget.chat.peerId,
-                                  ),
-                                )
-                              : _toggleMute,
-                          child: Text(
-                            _blocked
-                                ? 'Разблокировать'
-                                : _muted
-                                ? 'Включить уведомления'
-                                : 'Выключить уведомления',
+                    if (_reader || _blocked)
+                      SafeArea(
+                        top: false,
+                        child: Padding(
+                          padding: const EdgeInsets.all(12),
+                          child: SizedBox(
+                            width: double.infinity,
+                            child: FilledButton.tonal(
+                              onPressed: _blocked
+                                  ? () => setState(
+                                      () => widget.space!.blocked.remove(
+                                        widget.chat.peerId,
+                                      ),
+                                    )
+                                  : _toggleMute,
+                              child: Text(
+                                _blocked
+                                    ? 'Разблокировать'
+                                    : _muted
+                                    ? 'Включить уведомления'
+                                    : 'Выключить уведомления',
+                              ),
+                            ),
                           ),
                         ),
                       ),
-                    ),
-                  ),
+                  ],
+                ),
+                if (overlay)
+                  Positioned(top: 0, left: 0, right: 0, child: header),
               ],
             ),
           ),
@@ -1819,7 +1828,12 @@ class _ConversationScreenState extends State<ConversationScreen> {
     );
   }
 
-  Widget _history(VibicPalette colors, double composerInset) {
+  Widget _history(
+    VibicPalette colors,
+    double composerInset,
+    double headerInset,
+  ) {
+    _headerInset = headerInset;
     _composerInset = composerInset;
     _scheduleMeasure();
     final error = _historyError;
@@ -1919,26 +1933,29 @@ class _ConversationScreenState extends State<ConversationScreen> {
     if (opening != null) {
       // Slivers before the center grow upwards. Prepending older messages
       // therefore leaves the first unread row exactly where the user saw it.
-      return CustomScrollView(
-        key: _viewportKey,
-        controller: _scroll,
-        center: _unreadAnchor,
-        slivers: [
-          SliverPadding(
-            padding: const EdgeInsets.fromLTRB(16, 23, 16, 0),
-            sliver: SliverList.list(children: previous),
-          ),
-          SliverPadding(
-            key: _unreadAnchor,
-            padding: EdgeInsets.fromLTRB(16, 0, 16, 10 + composerInset),
-            sliver: SliverList.list(
-              children: [
-                for (var index = pivot; index < _messages.length; index++)
-                  ...rows(index, reverse: false),
-              ],
+      return LayoutBuilder(
+        builder: (_, box) => CustomScrollView(
+          anchor: box.maxHeight > headerInset ? headerInset / box.maxHeight : 0,
+          key: _viewportKey,
+          controller: _scroll,
+          center: _unreadAnchor,
+          slivers: [
+            SliverPadding(
+              padding: EdgeInsets.fromLTRB(16, 23 + headerInset, 16, 0),
+              sliver: SliverList.list(children: previous),
             ),
-          ),
-        ],
+            SliverPadding(
+              key: _unreadAnchor,
+              padding: EdgeInsets.fromLTRB(16, 0, 16, 10 + composerInset),
+              sliver: SliverList.list(
+                children: [
+                  for (var index = pivot; index < _messages.length; index++)
+                    ...rows(index, reverse: false),
+                ],
+              ),
+            ),
+          ],
+        ),
       );
     }
     return ListView(
@@ -1947,7 +1964,12 @@ class _ConversationScreenState extends State<ConversationScreen> {
       reverse: true,
       physics: const _HistoryScrollPhysics(),
       keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.manual,
-      padding: EdgeInsets.fromLTRB(16, 23, 16, 10 + composerInset),
+      padding: EdgeInsets.fromLTRB(
+        16,
+        23 + headerInset,
+        16,
+        10 + composerInset,
+      ),
       children: previous,
     );
   }

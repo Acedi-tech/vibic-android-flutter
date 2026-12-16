@@ -84,6 +84,7 @@ class _Scenario {
     int lastRead = 0,
     int unread = 0,
     bool channel = false,
+    bool privatePreview = false,
     bool more = false,
     bool older = false,
     List<VibicJson> later = const [],
@@ -125,7 +126,13 @@ class _Scenario {
                 {
                   'id': 'c',
                   'name': 'Test',
-                  'type': channel ? 'channel' : 'group',
+                  'type': privatePreview
+                      ? 'private'
+                      : channel
+                      ? 'channel'
+                      : 'group',
+                  if (privatePreview)
+                    'peer': {'id': 'peer', 'first_name': 'Анна'},
                   'last_read_seq': lastRead,
                   'unread_count': unread,
                   'last_event_seq': lastEvent ?? items.last['event_seq'],
@@ -193,6 +200,7 @@ class _Scenario {
         MaterialPageRoute(
           builder: (_) => ConversationScreen(
             api: chat,
+            previewHeader: privatePreview,
             chat: model,
             sent: const [],
             onSend: (_) {},
@@ -212,6 +220,36 @@ class _Scenario {
 }
 
 void main() {
+  testWidgets(
+    'glass sits over history but leaves the first unread row visible',
+    (t) async {
+      final s = _Scenario();
+      await s.open(
+        t,
+        items: [for (var i = 1; i <= 40; i++) _message(i)],
+        lastRead: 19,
+        unread: 21,
+        privatePreview: true,
+      );
+      final headerBottom = t.getBottomLeft(find.byTooltip('Меню чата')).dy;
+      expect(t.getTopLeft(find.byType(CustomScrollView)).dy, 0);
+      expect(
+        t.getTopLeft(find.text('message 20')).dy,
+        greaterThanOrEqualTo(headerBottom),
+      );
+      expect(find.text('message 20').hitTestable(), findsOneWidget);
+      expect(s.reads.single, inInclusiveRange(20, 29));
+      await t.drag(find.byType(CustomScrollView), const Offset(0, 1800));
+      await t.pumpAndSettle();
+      expect(
+        t.getTopLeft(find.text('message 1')).dy,
+        greaterThanOrEqualTo(headerBottom),
+      );
+      expect(find.text('message 1').hitTestable(), findsOneWidget);
+      await s.finish(t);
+    },
+  );
+
   for (final echo in [true, false]) {
     testWidgets(
       'lost send reply retries a single message with WebSocket echo=$echo',
