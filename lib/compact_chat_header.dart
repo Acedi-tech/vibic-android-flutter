@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:ui' show ImageFilter;
 
 import 'package:material_ui/material_ui.dart';
@@ -20,7 +21,7 @@ class CompactChatHeader extends StatelessWidget {
   });
 
   static double height(BuildContext context) =>
-      MediaQuery.paddingOf(context).top + 48;
+      math.max(42.0, MediaQuery.paddingOf(context).top) + 48;
 
   final PreviewChat chat;
   final bool online, muted, canRefresh, refreshing;
@@ -56,15 +57,15 @@ class CompactChatHeader extends StatelessWidget {
     );
     return ClipRect(
       child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
+        filter: ImageFilter.blur(sigmaX: 9, sigmaY: 9),
         child: DecoratedBox(
           decoration: BoxDecoration(
             gradient: LinearGradient(
               begin: Alignment.topCenter,
               end: Alignment.bottomCenter,
               colors: dark
-                  ? const [Color(0x992d2a39), Color(0x661c1a23)]
-                  : const [Color(0x99f3eefb), Color(0x5cfcf9ff)],
+                  ? const [Color(0x9c302e42), Color(0x4d16151f)]
+                  : const [Color(0x73f3eefb), Color(0x40fcf9ff)],
             ),
             border: Border(
               bottom: BorderSide(
@@ -74,6 +75,7 @@ class CompactChatHeader extends StatelessWidget {
             ),
           ),
           child: SafeArea(
+            minimum: const EdgeInsets.only(top: 42),
             bottom: false,
             left: false,
             right: false,

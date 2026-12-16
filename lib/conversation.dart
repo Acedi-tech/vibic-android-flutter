@@ -97,6 +97,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
   int _sendPermissionRevision = 0;
   double _composerInset = 0;
   double _headerInset = 0;
+  double? _searchInset;
   late int _readByOthers = widget.chat.readByOthers;
   final _messageKeys = <Object, GlobalKey>{};
   final _realtimeChanges = SplayTreeMap<int, ChatMessageChange>();
@@ -1102,18 +1103,32 @@ class _ConversationScreenState extends State<ConversationScreen> {
       return newer || older;
     }
 
+    final compact =
+        widget.previewHeader &&
+        _view.type == ChatType.personal &&
+        !_view.isChannel;
+    final height = compact
+        ? CompactChatHeader.height(origin)
+        : math.max(45.0, MediaQuery.paddingOf(origin).top) + 56;
+    setState(() => _searchInset = MediaQuery.viewInsetsOf(origin).bottom);
     try {
-      return await showSearch<PreviewMessage?>(
-        context: origin,
-        delegate: ProfileMessageSearch(
-          messages,
-          loadMore: api == null || (!newer && !older)
-              ? null
-              : () => pending ??= fetch().whenComplete(() => pending = null),
+      return await Navigator.of(origin).push<PreviewMessage>(
+        PageRouteBuilder<PreviewMessage>(
+          opaque: false,
+          transitionDuration: Duration.zero,
+          reverseTransitionDuration: Duration.zero,
+          pageBuilder: (_, __, ___) => ProfileMessageSearch(
+            messages: messages,
+            headerHeight: height,
+            loadMore: api == null || (!newer && !older)
+                ? null
+                : () => pending ??= fetch().whenComplete(() => pending = null),
+          ),
         ),
       );
     } finally {
       closed = true;
+      if (mounted) setState(() => _searchInset = null);
     }
   }
 
@@ -1400,8 +1415,8 @@ class _ConversationScreenState extends State<ConversationScreen> {
     FocusScope.of(context).unfocus();
     unawaited(_playback.pause());
     final history = List<PreviewMessage>.unmodifiable(_messages);
-    final selected = await Navigator.of(context).push<PreviewMessage>(
-      MaterialPageRoute<PreviewMessage>(
+    final search = await Navigator.of(context).push<bool>(
+      MaterialPageRoute<bool>(
         builder: (_) => ValueListenableBuilder<bool>(
           valueListenable: _online,
           builder: (_, online, _) => ContactProfileScreen(
@@ -1422,13 +1437,13 @@ class _ConversationScreenState extends State<ConversationScreen> {
               _muted = value;
               _contactPreferences.muted = value;
             },
-            onSearch: _searchMessages,
+            onSearch: () => Navigator.of(context).pop(true),
           ),
         ),
       ),
     );
     if (mounted) setState(() {});
-    if (mounted && selected != null) await _revealSearchResult(selected);
+    if (mounted && search == true) await _menu('search');
   }
 
   Future<void> _openPhoto(PreviewMessage message) async {
@@ -1532,12 +1547,13 @@ class _ConversationScreenState extends State<ConversationScreen> {
     final server = widget.api;
     final canSend = _canSend && !_blocked;
     final hasAction = _reply != null || _editing != null;
-    final keyboardInset = MediaQuery.viewInsetsOf(context).bottom;
-    final keyboardTarget = KeyboardTarget.maybeOf(context);
+    final keyboardInset =
+        _searchInset ?? MediaQuery.viewInsetsOf(context).bottom;
+    final keyboardTarget = _searchInset ?? KeyboardTarget.maybeOf(context);
     final closedBottom = _closedBottom(context);
     final composerHeight = _inputHeight(context);
     final composer = RepaintBoundary(
-      child: !canSend
+      child: !canSend || _searchInset != null
           ? const SizedBox.shrink()
           : _Composer(
               controller: _draft,
@@ -1810,7 +1826,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
                       ),
                   ],
                 ),
-                if (overlay)
+                if (overlay && _searchInset == null)
                   Positioned(top: 0, left: 0, right: 0, child: header),
               ],
             ),

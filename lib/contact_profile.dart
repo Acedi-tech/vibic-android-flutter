@@ -51,7 +51,7 @@ class ContactProfileScreen extends StatefulWidget {
   final bool muted;
   final ValueChanged<bool>? onContactChanged;
   final Future<void> Function(bool) onMuteChanged;
-  final Future<PreviewMessage?> Function(BuildContext) onSearch;
+  final VoidCallback onSearch;
   final Future<Uri> Function(String)? loadMedia;
 
   @override
@@ -191,11 +191,6 @@ class _ContactProfileScreenState extends State<ContactProfileScreen> {
     }
   }
 
-  Future<void> _search() async {
-    final message = await widget.onSearch(context);
-    if (mounted && message != null) Navigator.of(context).pop(message);
-  }
-
   @override
   Widget build(BuildContext context) {
     final chat = widget.chat;
@@ -296,7 +291,7 @@ class _ContactProfileScreenState extends State<ContactProfileScreen> {
                   children: [
                     _ProfileIconButton(
                       label: 'Поиск в переписке',
-                      onPressed: _search,
+                      onPressed: widget.onSearch,
                       icon: const AssetIcon('profile-search', 18),
                     ),
                     const SizedBox(width: 8),
@@ -736,37 +731,141 @@ class _ProfileField extends StatelessWidget {
 
 // Only the search route owns the scanned pages. Searching never advances the
 // read cursor or replaces the chat's visible history until the user picks a hit.
-class ProfileMessageSearch extends SearchDelegate<PreviewMessage?> {
-  ProfileMessageSearch(this.messages, {this.loadMore})
-    : super(searchFieldLabel: 'Поиск в переписке');
+class ProfileMessageSearch extends StatefulWidget {
+  const ProfileMessageSearch({
+    super.key,
+    required this.messages,
+    required this.headerHeight,
+    this.loadMore,
+  });
 
   final List<PreviewMessage> messages;
+  final double headerHeight;
   final Future<bool> Function()? loadMore;
 
   @override
-  Widget buildLeading(BuildContext context) =>
-      BackButton(onPressed: () => close(context, null));
+  State<ProfileMessageSearch> createState() => _ProfileMessageSearchState();
+}
+
+class _ProfileMessageSearchState extends State<ProfileMessageSearch> {
+  final _controller = TextEditingController();
+  final _focus = FocusNode();
 
   @override
-  List<Widget> buildActions(BuildContext context) => [
-    if (query.isNotEmpty)
-      IconButton(
-        tooltip: 'Очистить поиск',
-        onPressed: () => query = '',
-        icon: const Icon(Icons.close),
+  void dispose() {
+    _controller.dispose();
+    _focus.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = VibicPalette.of(context);
+    final background = palette[VibicColor.background];
+    return Material(
+      type: MaterialType.transparency,
+      child: ValueListenableBuilder<TextEditingValue>(
+        valueListenable: _controller,
+        builder: (context, value, _) {
+          final query = value.text.trim().toLowerCase();
+          return Column(
+            children: [
+              Material(
+                color: background,
+                child: SizedBox(
+                  height: widget.headerHeight,
+                  child: SafeArea(
+                    bottom: false,
+                    child: Align(
+                      alignment: Alignment.bottomCenter,
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 520),
+                        child: Row(
+                          children: [
+                            IconButton(
+                              tooltip: 'Назад',
+                              icon: const Icon(
+                                Icons.arrow_back_ios_new_rounded,
+                                size: 20,
+                              ),
+                              onPressed: () => Navigator.pop(context),
+                            ),
+                            Expanded(
+                              child: TextField(
+                                controller: _controller,
+                                focusNode: _focus,
+                                autofocus: true,
+                                textInputAction: TextInputAction.search,
+                                style: TextStyle(
+                                  color: palette[VibicColor.text],
+                                  fontSize: 16,
+                                ),
+                                decoration: InputDecoration(
+                                  hintText: 'Поиск в переписке',
+                                  isDense: true,
+                                  filled: true,
+                                  fillColor: palette[VibicColor.surface],
+                                  border: OutlineInputBorder(
+                                    borderSide: BorderSide.none,
+                                    borderRadius: BorderRadius.circular(22),
+                                  ),
+                                  suffixIcon: value.text.isEmpty
+                                      ? null
+                                      : IconButton(
+                                          tooltip: 'Очистить поиск',
+                                          icon: const Icon(Icons.close),
+                                          onPressed: () {
+                                            _controller.clear();
+                                            _focus.requestFocus();
+                                          },
+                                        ),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              // The transparent route leaves the actual chat painted where it
+              // was. The barrier prevents taps and read receipts behind search.
+              if (query.isEmpty)
+                Expanded(
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: _focus.unfocus,
+                    child: const SizedBox.expand(),
+                  ),
+                )
+              else
+                Expanded(
+                  child: Material(
+                    color: background,
+                    child: SafeArea(
+                      top: false,
+                      child: Padding(
+                        padding: EdgeInsets.only(
+                          bottom: MediaQuery.viewInsetsOf(context).bottom,
+                        ),
+                        child: _MessageResults(
+                          query: query,
+                          messages: widget.messages,
+                          loadMore: widget.loadMore,
+                          select: (m) => Navigator.of(context).pop(m),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          );
+        },
       ),
-  ];
-
-  @override
-  Widget buildResults(BuildContext context) => buildSuggestions(context);
-
-  @override
-  Widget buildSuggestions(BuildContext context) => _MessageResults(
-    query: query.trim().toLowerCase(),
-    messages: messages,
-    loadMore: loadMore,
-    select: (m) => close(context, m),
-  );
+    );
+  }
 }
 
 class _MessageResults extends StatefulWidget {
@@ -842,7 +941,6 @@ class _MessageResultsState extends State<_MessageResults> {
 
   @override
   Widget build(BuildContext context) {
-    if (widget.query.isEmpty) return const SizedBox.shrink();
     final matches = widget.messages.reversed
         .where((m) => m.preview.toLowerCase().contains(widget.query))
         .toList();

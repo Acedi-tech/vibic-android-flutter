@@ -49,6 +49,69 @@ Future<void> openChat(
 }
 
 void main() {
+  for (final fromProfile in [false, true]) {
+    testWidgets(
+      'opening, clearing and closing search preserve the same scrolled history, profile=$fromProfile',
+      (t) async {
+        final chat = PreviewChat(
+          name: 'Анна',
+          preview: '',
+          time: '',
+          messages: [
+            for (var i = 0; i < 45; i++)
+              PreviewMessage('Сообщение $i', '12:00'),
+          ],
+        );
+        await openChat(t, chat, brightness: Brightness.light);
+        addTearDown(t.view.resetViewInsets);
+        final list = find.byType(ListView);
+        final controller = t.widget<ListView>(list).controller!;
+        controller.jumpTo(480);
+        await t.pumpAndSettle();
+        final row = [for (var i = 0; i < 45; i++) find.text('Сообщение $i')]
+            .firstWhere(
+              (m) =>
+                  m.evaluate().isNotEmpty &&
+                  t.getTopLeft(m).dy > 140 &&
+                  t.getTopLeft(m).dy < 280,
+            );
+        final y = t.getTopLeft(row).dy;
+        final pos = controller.position;
+        Future<void> tap(Finder f) async {
+          await t.tap(f);
+          await t.pumpAndSettle();
+        }
+
+        if (fromProfile) {
+          await tap(find.text(chat.name));
+          await tap(find.byTooltip('Поиск в переписке'));
+        } else {
+          await tap(find.byTooltip('Меню чата'));
+          await tap(find.text('Поиск'));
+        }
+        expect(find.text('Поиск в переписке'), findsOneWidget);
+        expect(controller.position, same(pos));
+        expect(t.getTopLeft(row).dy, closeTo(y, 1));
+        t.view.viewInsets = const FakeViewPadding(bottom: 310);
+        await t.pumpAndSettle();
+        expect(t.getTopLeft(row).dy, closeTo(y, 1));
+        await t.enterText(find.byType(TextField), 'нет такого сообщения');
+        await t.pumpAndSettle();
+        expect(find.text('Сообщения не найдены'), findsOneWidget);
+        await tap(find.byTooltip('Очистить поиск'));
+        expect(t.getTopLeft(row).dy, closeTo(y, 1));
+        expect(controller.position, same(pos));
+        t.view.resetViewInsets();
+        await t.pumpAndSettle();
+        await tap(find.byTooltip('Назад').last);
+        expect(t.getTopLeft(row).dy, closeTo(y, 1));
+        expect(controller.position, same(pos));
+        expect(find.byTooltip('Меню чата'), findsOneWidget);
+        expect(t.takeException(), isNull);
+      },
+    );
+  }
+
   for (final b in Brightness.values) {
     testWidgets(
       'profile controls have contrasting icons on both surfaces in ${b.name}',

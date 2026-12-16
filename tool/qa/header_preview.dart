@@ -48,7 +48,7 @@ void main() {
             muted: false,
             onContactChanged: null,
             onMuteChanged: (_) async {},
-            onSearch: (_) async => null,
+            onSearch: () {},
           ),
         ),
       );
