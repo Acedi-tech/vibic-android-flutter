@@ -6,12 +6,16 @@ bool validResourceId(String id) =>
     id != '..' &&
     !RegExp(r'[\s/\\?#%\x00-\x1f\x7f]').hasMatch(id);
 
-Uri? mediaEndpoint(Object? raw) {
+Uri? mediaEndpoint(Object? raw, {bool testStand = false}) {
   if (raw is! String || RegExp(r'[\s\\]').hasMatch(raw)) return null;
   final uri = Uri.tryParse(raw);
   if (uri == null ||
-      uri.scheme != 'https' ||
       uri.host.isEmpty ||
+      (uri.scheme != 'https' &&
+          !(testStand &&
+              uri.scheme == 'http' &&
+              uri.path.startsWith('/v2/media/') &&
+              uri.origin == Uri.parse(internalV2Url).origin)) ||
       uri.hasFragment ||
       uri.userInfo.isNotEmpty ||
       uri.port < 1 ||
@@ -170,7 +174,7 @@ extension MediaUploads on VibicApi {
     final id = upload['media_id'], dest = upload['upload'];
     if (id is! String || !validResourceId(id) || dest is! VibicJson)
       throw invalid;
-    final url = mediaEndpoint(dest['url']);
+    final url = mediaEndpoint(dest['url'], testStand: testStand);
     final raw = dest['expires_at'];
     final expires = raw is String ? DateTime.tryParse(raw) : null;
     final requiredHeaders = dest['headers'];
@@ -279,10 +283,11 @@ extension MediaUploads on VibicApi {
 }
 
 extension PhotoDownloads on VibicApi {
-  /// Only a signed HTTPS destination, no API credentials and no redirects.
+  /// HTTPS or the selected internal media endpoint. No credentials or redirects.
   Future<Uint8List> downloadPhoto(Uri link, Future<void> cancelled) async {
     const invalid = VibicProblem('Не удалось загрузить фото.');
-    if (mediaEndpoint(link.toString()) == null) throw invalid;
+    if (mediaEndpoint(link.toString(), testStand: testStand) == null)
+      throw invalid;
     final generation = sessionGeneration;
     _checkSession(generation);
     final abort = Completer<void>();

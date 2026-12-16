@@ -1,9 +1,12 @@
 import 'dart:async';
 
 import 'package:flutter/services.dart';
+import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoSwitch;
 import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:qr_flutter/qr_flutter.dart';
+
+import 'demo_space.dart';
+import 'prototype_tools.dart';
 
 import 'account_api.dart';
 import 'account_settings.dart';
@@ -12,6 +15,12 @@ import 'chat_api.dart';
 import 'theme.dart';
 import 'vibic_api.dart';
 import 'vibic_link.dart';
+import 'voice_autoplay.dart';
+
+const _appVersion = String.fromEnvironment(
+  'VIBIC_VERSION',
+  defaultValue: '0.1.0',
+);
 
 class OwnAccountProfile extends StatefulWidget {
   const OwnAccountProfile({
@@ -121,38 +130,133 @@ class _OwnAccountProfileState extends State<OwnAccountProfile> {
     }
   }
 
-  void _qr(String username) {
-    final url = UsernameLink(username).url;
-    showDialog<void>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text('@$username'),
-        content: Center(
-          heightFactor: 1,
-          child: QrImageView(
-            data: url,
-            size: 176,
-            backgroundColor: Colors.white,
-            semanticsLabel: 'QR-код профиля',
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () async {
-              await Clipboard.setData(ClipboardData(text: url));
-              if (context.mounted) Navigator.pop(context);
-            },
-            child: const Text('Скопировать ссылку'),
+  DemoSpace? get _space =>
+      widget.api is DemoAccount ? (widget.api as DemoAccount).space : null;
+  void _qr(String username) => showVibicCode(
+    context,
+    name: '@$username',
+    url: UsernameLink(username).url,
+    space: _space,
+  );
+
+  void _help() => _open(
+    AccountPage(
+      title: 'Помощь',
+      child: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 28, 16, 16),
+        children: [
+          const AccountSection('ЧАСТО ЗАДАВАЕМЫЕ ВОПРОСЫ'),
+          AccountPanel(
+            rows: [
+              for (final item
+                  in _space == null
+                      ? [
+                          (
+                            'Как войти?',
+                            widget.api.testStand
+                                ? 'Используйте тестовый номер и код стенда. Не вводите личные данные по HTTP.'
+                                : 'Введите номер телефона и подтвердите его кодом из SMS.',
+                          ),
+                          (
+                            'Как найти человека?',
+                            'Нажмите «+» в чатах и введите имя пользователя или номер телефона.',
+                          ),
+                          (
+                            'Как отправить фото или видео?',
+                            'Нажмите «+» у поля ввода, выберите файл или откройте камеру и подтвердите отправку.',
+                          ),
+                          (
+                            'Как записать голосовое или кружок?',
+                            'Удерживайте микрофон или камеру. Сдвиньте палец вверх для фиксации или влево для отмены.',
+                          ),
+                          (
+                            'Как переслать сообщение?',
+                            'Удерживайте сообщение и выберите «Переслать».',
+                          ),
+                          (
+                            'Как обновить чаты?',
+                            'Потяните список вниз. В самом чате откройте меню и выберите «Обновить переписку».',
+                          ),
+                        ]
+                      : const [
+                          (
+                            'Как войти?',
+                            'Введите номер и код 123456. SMS не отправляется.',
+                          ),
+                          (
+                            'Как записать сообщение?',
+                            'Удерживайте микрофон или камеру. Потяните вверх, чтобы записывать без удержания.',
+                          ),
+                          (
+                            'Как ответить или переслать?',
+                            'Зажмите сообщение и выберите действие.',
+                          ),
+                          (
+                            'Как пригласить в сообщество?',
+                            'Откройте название группы и меню. Приглашения видны только в локальном демо.',
+                          ),
+                          (
+                            'Где хранятся изменения?',
+                            'Чаты и профиль живут в этом сеансе. После выхода или перезапуска приложения демо начнётся заново.',
+                          ),
+                        ])
+                ExpansionTile(
+                  title: Text(item.$1),
+                  children: [ListTile(title: Text(item.$2))],
+                ),
+            ],
           ),
         ],
       ),
-    );
-  }
+    ),
+  );
 
-  void _comingSoon() {
-    ScaffoldMessenger.of(context)
-      ..removeCurrentSnackBar()
-      ..showSnackBar(const SnackBar(content: Text('Раздел готовится')));
+  Future<void> _rate() async {
+    final space = _space!;
+    var stars = space.rating ?? 0;
+    final result = await showDialog<int>(
+      context: context,
+      builder: (c) => StatefulBuilder(
+        builder: (c, update) => AlertDialog(
+          title: const Text('Оценить Vibic'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text('Оценка сохранится в демо до выхода из приложения.'),
+              const SizedBox(height: 12),
+              FittedBox(
+                child: Row(
+                  children: [
+                    for (int i = 1; i <= 5; i++)
+                      IconButton(
+                        tooltip: 'Оценка $i',
+                        icon: Icon(
+                          i <= stars
+                              ? Icons.star_rounded
+                              : Icons.star_outline_rounded,
+                          color: VibicPalette.of(c)[VibicColor.accent],
+                        ),
+                        onPressed: () => update(() => stars = i),
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(c),
+              child: const Text('Отмена'),
+            ),
+            FilledButton(
+              onPressed: stars == 0 ? null : () => Navigator.pop(c, stars),
+              child: const Text('Сохранить'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (result != null && mounted) setState(() => space.rating = result);
   }
 
   void _appearance() => _open(const _AppearancePage());
@@ -306,13 +410,19 @@ class _OwnAccountProfileState extends State<OwnAccountProfile> {
                 theme,
                 _appearance,
               ),
-              _profileRow('О приложении', 'account-info', 'Версия 0.1.0', () {
-                showAboutDialog(
-                  context: context,
-                  applicationName: 'Vibic',
-                  applicationVersion: '0.1.0',
-                );
-              }),
+              const _VoiceAutoplayRow(),
+              _profileRow(
+                'О приложении',
+                'account-info',
+                'Версия $_appVersion',
+                () {
+                  showAboutDialog(
+                    context: context,
+                    applicationName: 'Vibic',
+                    applicationVersion: _appVersion,
+                  );
+                },
+              ),
             ],
           ),
           const SizedBox(height: 10),
@@ -323,9 +433,15 @@ class _OwnAccountProfileState extends State<OwnAccountProfile> {
                 'Помощь',
                 'account-help',
                 'Часто задаваемые вопросы',
-                _comingSoon,
+                _help,
               ),
-              _profileRow('Оценить Vibic', 'account-star', null, _comingSoon),
+              if (_space != null)
+                _profileRow(
+                  'Оценить Vibic',
+                  'account-star',
+                  _space?.rating == null ? null : '${_space!.rating} из 5',
+                  _rate,
+                ),
             ],
           ),
           const SizedBox(height: 10),
@@ -365,7 +481,75 @@ class _OwnAccountProfileState extends State<OwnAccountProfile> {
   );
 }
 
-const _themeNames = {ThemeMode.dark: 'Тёмная', ThemeMode.light: 'Светлая'};
+class _VoiceAutoplayRow extends StatefulWidget {
+  const _VoiceAutoplayRow();
+  @override
+  State<_VoiceAutoplayRow> createState() => _VoiceAutoplayRowState();
+}
+
+class _VoiceAutoplayRowState extends State<_VoiceAutoplayRow> {
+  bool? _enabled;
+  bool _saving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    VoiceAutoplay.read().then((value) {
+      if (mounted) setState(() => _enabled = value);
+    });
+  }
+
+  Future<void> _change(bool value) async {
+    if (_saving || _enabled == null) return;
+    setState(() => _saving = true);
+    try {
+      await VoiceAutoplay.save(value);
+      if (mounted) setState(() => _enabled = value);
+    } catch (_) {
+      if (mounted) notice(context, 'Не удалось сохранить настройку.');
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = VibicPalette.of(context);
+    final enabled = _enabled;
+    final ready = enabled != null && !_saving;
+    return AccountRow(
+      title: 'Автопереход',
+      subtitle: 'Голосовые подряд',
+      compact: true,
+      height: 47,
+      leading: Container(
+        width: 32,
+        height: 32,
+        decoration: BoxDecoration(
+          color: colors[VibicColor.profileItemIcon],
+          borderRadius: BorderRadius.circular(9),
+        ),
+        child: Icon(
+          Icons.graphic_eq_rounded,
+          color: colors[VibicColor.accent],
+          size: 21,
+        ),
+      ),
+      trailing: CupertinoSwitch(
+        activeTrackColor: colors[VibicColor.composeAction],
+        value: enabled ?? false,
+        onChanged: ready ? _change : null,
+      ),
+      onTap: ready ? () => _change(!enabled) : null,
+    );
+  }
+}
+
+const _themeNames = {
+  ThemeMode.dark: 'Тёмная',
+  ThemeMode.light: 'Светлая',
+  ThemeMode.system: 'Как в системе',
+};
 
 class _AppearancePage extends StatelessWidget {
   const _AppearancePage();
@@ -512,7 +696,11 @@ class _AccountAvatar extends StatelessWidget {
         style: TextStyle(fontSize: size * 0.48, fontWeight: FontWeight.w700),
       ),
     );
-    final image = preview;
+    final image =
+        preview ??
+        (removed
+            ? null
+            : (user['avatar'] as VibicJson?)?['bytes'] as Uint8List?);
     final mediaId = (user['avatar'] as VibicJson?)?['id'] as String?;
     return SizedBox.square(
       dimension: size,
@@ -569,6 +757,7 @@ class _EditAccountProfileState extends State<_EditAccountProfile> {
     text: widget.user['username'] as String?,
   );
   late final _bio = TextEditingController(text: widget.user['bio'] as String?);
+  late String? _birthday = widget.user['birthday'] as String?;
   Uint8List? _photo;
   String? _uploaded;
   bool _removePhoto = false;
@@ -638,7 +827,12 @@ class _EditAccountProfileState extends State<_EditAccountProfile> {
       if (await image.length() > 5 * 1024 * 1024) {
         throw const VibicProblem('Выберите фотографию размером до 5 МБ.');
       }
-      final bytes = await image.readAsBytes();
+      var bytes = await image.readAsBytes();
+      if (mounted && widget.api is DemoAccount) {
+        final crop = await cropPhoto(context, bytes);
+        if (crop == null) return;
+        bytes = crop;
+      }
       if (mounted)
         setState(() {
           _photo = bytes;
@@ -665,6 +859,7 @@ class _EditAccountProfileState extends State<_EditAccountProfile> {
       final current = widget.user;
       final changes = <String, dynamic>{};
       final fields = {
+        if (widget.api is DemoAccount) 'birthday': _birthday ?? '',
         'first_name': _first.text.trim(),
         'last_name': _last.text.trim(),
         'username': _username.text.trim().toLowerCase(),
@@ -695,12 +890,13 @@ class _EditAccountProfileState extends State<_EditAccountProfile> {
     final confirmed = await confirmAccountAction(
       context,
       title: 'Удалить аккаунт?',
-      action: 'Отправить SMS',
-      description:
-          'После подтверждения кодом из SMS аккаунт будет удалён без возможности восстановления. '
-          'Все сеансы завершатся. Сообщения останутся от имени удалённого аккаунта.\n\n'
-          'Ваши группы перейдут к старейшему администратору или участнику. '
-          'Каналы перейдут к старейшему администратору. Каналы без администраторов будут удалены.',
+      action: widget.api is DemoAccount ? 'Продолжить' : 'Отправить SMS',
+      description: widget.api is DemoAccount
+          ? 'Будут сброшены только данные этого демосеанса. Войдите снова, чтобы указать новое имя. SMS не отправляется.'
+          : 'После подтверждения кодом из SMS аккаунт будет удалён без возможности восстановления. '
+                'Все сеансы завершатся. Сообщения останутся от имени удалённого аккаунта.\n\n'
+                'Ваши группы перейдут к старейшему администратору или участнику. '
+                'Каналы перейдут к старейшему администратору. Каналы без администраторов будут удалены.',
       destructive: true,
     );
     if (!mounted || !confirmed) return;
@@ -819,8 +1015,42 @@ class _EditAccountProfileState extends State<_EditAccountProfile> {
               },
             ),
             const SizedBox(height: 18),
+            if (widget.api is DemoAccount)
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.cake_outlined),
+                title: Text(_birthday ?? 'Добавить дату рождения'),
+                trailing: _birthday == null
+                    ? null
+                    : IconButton(
+                        tooltip: 'Убрать дату',
+                        onPressed: () => setState(() => _birthday = null),
+                        icon: const Icon(Icons.close),
+                      ),
+                onTap: () async {
+                  final date = await showDatePicker(
+                    context: context,
+                    initialDate:
+                        DateTime.tryParse(_birthday ?? '') ?? DateTime(2000),
+                    firstDate: DateTime(1900),
+                    lastDate: DateTime.now(),
+                    helpText: 'Дата рождения',
+                    cancelText: 'Отмена',
+                    confirmText: 'Готово',
+                  );
+                  if (date != null && mounted)
+                    setState(
+                      () => _birthday = date.toIso8601String().split('T').first,
+                    );
+                },
+              ),
             const AccountSection('О себе'),
-            _field(_bio, 'О себе', limit: 150, lines: 3),
+            _field(
+              _bio,
+              'О себе',
+              limit: widget.api is DemoAccount ? 400 : 150,
+              lines: 3,
+            ),
             if (_error case final error?)
               Padding(
                 padding: const EdgeInsets.only(top: 8),
@@ -969,8 +1199,10 @@ class _AccountDeletionPageState extends State<_AccountDeletionPage> {
       padding: const EdgeInsets.all(24),
       children: [
         if (_codeLength case final length?) ...[
-          const Text(
-            'Введите код из SMS, чтобы подтвердить удаление аккаунта.',
+          Text(
+            widget.api is DemoAccount
+                ? 'Для сброса демо введите код 123456.'
+                : 'Введите код из SMS, чтобы подтвердить удаление аккаунта.',
           ),
           const SizedBox(height: 16),
           TextField(
@@ -981,12 +1213,18 @@ class _AccountDeletionPageState extends State<_AccountDeletionPage> {
             inputFormatters: [FilteringTextInputFormatter.digitsOnly],
             onChanged: (_) => setState(() {}),
             maxLength: length,
-            decoration: const InputDecoration(labelText: 'Код из SMS'),
+            decoration: InputDecoration(
+              labelText: widget.api is DemoAccount ? 'Демокод' : 'Код из SMS',
+            ),
           ),
           FilledButton(
             onPressed: _busy || _code.text.length != length
                 ? null
-                : () => _request(() => widget.api.deleteAccount(_code.text)),
+                : () => _request(() async {
+                    await widget.api.deleteAccount(_code.text);
+                    if (mounted && widget.api is DemoAccount)
+                      Navigator.of(context).popUntil((r) => r.isFirst);
+                  }),
             style: FilledButton.styleFrom(
               backgroundColor: const Color(0xffaf485d),
               foregroundColor: Colors.white,

@@ -1,0 +1,5 @@
+// Opt in only with XCODE_XCCONFIG_FILE for the historical iPhone target.
+// Verify App Store Connect and the signing team before archiving.
+VIBIC_DEVICE_ID = com.messeng.vibic
+VIBIC_DEVICE_TEAM = 6774L57B5A
+VIBIC_DEVICE_NAME = Vibic

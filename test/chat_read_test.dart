@@ -140,6 +140,14 @@ class _Scenario {
             requests.add(query);
             if (historyError == 0) throw http.ClientException('offline');
             if (historyError != null) return http.Response('{}', historyError);
+            if (query['around_seq'] != null &&
+                earlier.any(
+                  (m) => m['seq'].toString() == query['around_seq'],
+                )) {
+              return json({
+                'items': [...earlier, ...items],
+              });
+            }
             if (query.containsKey('after_seq')) return json({'items': later});
             if (query.containsKey('before_seq'))
               return json({'items': earlier});
@@ -201,6 +209,35 @@ class _Scenario {
 }
 
 void main() {
+  testWidgets(
+    'search loads earlier pages without acknowledging and reveals the selected message',
+    (t) async {
+      final scenario = _Scenario();
+      await scenario.open(
+        t,
+        items: [_message(3), _message(4)],
+        lastRead: 4,
+        older: true,
+        earlier: [_message(1), _message(2)],
+      );
+      await t.tap(find.byTooltip('Меню чата'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Поиск в переписке'));
+      await t.pumpAndSettle();
+      await t.enterText(find.byType(TextField), '  MESSAGE 1 ');
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 370));
+      await t.pumpAndSettle();
+      expect(scenario.requests.last, {'before_seq': '3'});
+      expect(scenario.reads, isEmpty);
+      await t.tap(find.text('message 1'));
+      await t.pumpAndSettle();
+      expect(scenario.requests.last, {'around_seq': '1'});
+      expect(find.text('message 1').hitTestable(), findsOneWidget);
+      expect(scenario.reads, isEmpty);
+      await scenario.finish(t);
+    },
+  );
   testWidgets(
     'acknowledgements coalesce, obey the remote cursor and flush on exit',
     (tester) async {

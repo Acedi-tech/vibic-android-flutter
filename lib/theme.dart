@@ -182,7 +182,11 @@ ThemeData vibicTheme({
       : ColorScheme.light(primary: primary);
 
   return ThemeData(
-    colorScheme: scheme,
+    colorScheme: scheme.copyWith(
+      secondary: primary,
+      secondaryContainer: palette[VibicColor.selectedFilter],
+      onSecondaryContainer: palette[VibicColor.onSelected],
+    ),
     scaffoldBackgroundColor: palette[VibicColor.background],
     fontFamily: 'Inter',
     extensions: [palette],
@@ -204,6 +208,9 @@ class AssetIcon extends StatelessWidget {
     'chevronleft': VibicColor.backIcon,
     'megaphone': VibicColor.navigationIcon,
     'mic': VibicColor.attachmentIcon,
+    'record-camera-flip': VibicColor.text,
+    'record-video-lock': VibicColor.accent,
+    'record-video-pause': VibicColor.accent,
     'pin': VibicColor.pinIcon,
     'play': VibicColor.playIcon,
     'plus': VibicColor.composeIcon,
@@ -304,6 +311,12 @@ class ChatAvatar extends StatelessWidget {
         fontWeight: initials == null ? FontWeight.w700 : FontWeight.w600,
       ),
     );
+    if (chat.localAvatar case final bytes?) {
+      return CircleAvatar(
+        radius: size / 2,
+        backgroundImage: MemoryImage(bytes),
+      );
+    }
     if (chat.avatarId case final id?
         when initials == null && loadMedia != null) {
       return SizedBox.square(

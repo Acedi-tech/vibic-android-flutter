@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:uuid/uuid.dart';
 
@@ -9,9 +10,10 @@ import 'video_note.dart';
 
 /// Bound to the account and conversation at the start of capture.
 class ChatUpload {
-  ChatUpload(this._chat, this._chatId)
+  ChatUpload(this._chat, this._chatId, {this.onPoster})
     : _generation = _chat.api.sessionGeneration;
 
+  final void Function(String, Uint8List)? onPoster;
   final ChatApi _chat;
   final String _chatId;
   final int _generation;
@@ -105,6 +107,16 @@ class ChatUpload {
         ),
         cancellation: _cancellation,
       );
+      _check();
+      if (onPoster != null) {
+        try {
+          final bytes = await note.thumbnail.readAsBytes();
+          _check();
+          onPoster!(media, bytes);
+        } on FileSystemException {
+          // The server already has the thumbnail, a local copy is optional.
+        }
+      }
       return await _publish(MediaKind.videoNote, media);
     } finally {
       _chat.api.sessionExpired.removeListener(cancel);

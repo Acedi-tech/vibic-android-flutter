@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:ui' show ImageFilter;
 import 'dart:math' as math;
 
 import 'package:camera/camera.dart';
+import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -22,7 +24,15 @@ String mediaDuration(Duration duration, {bool padMinutes = false}) {
 }
 
 class ChatRecorder extends ChangeNotifier {
-  ChatRecorder({required this.onSend, required this.onError});
+  ChatRecorder({
+    required this.onSend,
+    required this.onError,
+    this.simulateCamera = false,
+  });
+
+  // Only the debug simulator build can preview without camera hardware.
+  final bool simulateCamera;
+  bool get previewOnly => kDebugMode && simulateCamera && video;
 
   final ValueChanged<PreviewMessage> onSend;
   final ValueChanged<String> onError;
@@ -35,6 +45,9 @@ class ChatRecorder extends ChangeNotifier {
   List<CameraDescription> _cameras = [];
   Timer? _timer;
   Timer? _lockTimer;
+  Timer? _hintTimer;
+  String? _hint;
+  String? get hint => _hint;
   Future<void>? _operation;
   MessageType? type;
   bool locked = false;
@@ -57,10 +70,28 @@ class ChatRecorder extends ChangeNotifier {
     if (!_disposed) notifyListeners();
   }
 
+  void showHoldHint() => _showHint('Удерживай кнопку для записи');
+
+  void _showHint(String text) {
+    _hintTimer?.cancel();
+    _hint = text;
+    _hintTimer = Timer(const Duration(seconds: 2), () {
+      _hint = null;
+      _notify();
+    });
+    _notify();
+  }
+
   Future<void> start(MessageType messageType, {required bool handsFree}) async {
     if (type != null || _disposed) return;
+    _hintTimer?.cancel();
+    _hint = null;
     type = messageType;
     if (handsFree) lock();
+    if (previewOnly) {
+      _notify();
+      return;
+    }
     final operation = _startCapture();
     _operation = operation;
     _notify();
@@ -239,6 +270,7 @@ class ChatRecorder extends ChangeNotifier {
   Future<void> finish({required bool send}) async {
     final messageType = type;
     if (messageType == null || _finishing) return;
+    if (previewOnly) send = false;
     _finishing = true;
     _notify();
     _timer?.cancel();
@@ -284,7 +316,7 @@ class ChatRecorder extends ChangeNotifier {
         await File(path).delete();
       }
       if (send && !keep && !_disposed) {
-        onError('Запись слишком короткая.');
+        _showHint('Запись слишком короткая.');
       }
     } catch (_) {
       if (!_disposed) onError('Не удалось сохранить запись.');
@@ -323,6 +355,7 @@ class ChatRecorder extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _hintTimer?.cancel();
     unawaited(finish(send: false));
     super.dispose();
   }
@@ -456,16 +489,50 @@ class ChatRecordingOverlay extends StatelessWidget {
   const ChatRecordingOverlay({
     required this.recorder,
     required this.composerBottom,
+    this.cameraPreview,
     super.key,
   });
 
   final ChatRecorder recorder;
   final double composerBottom;
+  final Widget? cameraPreview;
 
   @override
   Widget build(BuildContext context) {
     final colors = VibicPalette.of(context);
     final video = recorder.video;
+    if (recorder.previewOnly) {
+      return Stack(
+        fit: StackFit.expand,
+        children: [
+          VideoNoteEntrance(
+            bottom: composerBottom + 110,
+            preview: Image.asset(
+              'assets/profile-photo-1.png',
+              fit: BoxFit.cover,
+            ),
+            progress: 0,
+          ),
+          Positioned(
+            left: 16,
+            right: 16,
+            bottom: composerBottom,
+            child: Column(
+              children: [
+                Text(
+                  'Симулятор · без записи',
+                  style: TextStyle(color: colors[VibicColor.secondaryText]),
+                ),
+                TextButton(
+                  onPressed: () => recorder.finish(send: false),
+                  child: const Text('Закрыть'),
+                ),
+              ],
+            ),
+          ),
+        ],
+      );
+    }
     final locked = recorder.locked;
     final time = Row(
       mainAxisSize: MainAxisSize.min,
@@ -489,57 +556,13 @@ class ChatRecordingOverlay extends StatelessWidget {
       children: [
         if (video) ...[
           Positioned.fill(
-            child: TweenAnimationBuilder<double>(
-              tween: Tween(begin: 0, end: .86),
-              duration: MediaQuery.disableAnimationsOf(context)
-                  ? Duration.zero
-                  : const Duration(milliseconds: 160),
-              builder: (context, opacity, _) => ColoredBox(
-                color: const Color(0xff161319).withValues(alpha: opacity),
-              ),
-            ),
-          ),
-          Positioned.fill(
-            bottom: composerBottom + 110,
-            child: Center(
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  final diameter = math.min(
-                    constraints.maxWidth - 42,
-                    constraints.maxHeight - 16,
-                  );
-                  return SizedBox.square(
-                    dimension: math.max(0, math.min(diameter, 348)),
-                    child: Stack(
-                      alignment: Alignment.center,
-                      fit: StackFit.expand,
-                      children: [
-                        ClipOval(
-                          child: ColoredBox(
-                            color: const Color(0xff080709),
-                            child: _CameraCircle(camera: recorder.camera),
-                          ),
-                        ),
-                        IgnorePointer(
-                          child: Padding(
-                            padding: const EdgeInsets.all(8),
-                            child: CircularProgressIndicator(
-                              value:
-                                  (recorder.elapsed.inMilliseconds /
-                                          recorder.limit.inMilliseconds)
-                                      .clamp(0.015, 1.0),
-                              strokeWidth: 4,
-                              strokeCap: StrokeCap.round,
-                              color: colors[VibicColor.text],
-                              backgroundColor: Colors.transparent,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  );
-                },
-              ),
+            child: VideoNoteEntrance(
+              bottom: composerBottom + 110,
+              preview: cameraPreview ?? _CameraCircle(camera: recorder.camera),
+              progress:
+                  (recorder.elapsed.inMilliseconds /
+                          recorder.limit.inMilliseconds)
+                      .clamp(0, 1),
             ),
           ),
           Positioned(
@@ -585,7 +608,7 @@ class ChatRecordingOverlay extends StatelessWidget {
           child: DecoratedBox(
             decoration: BoxDecoration(
               color: video
-                  ? const Color(0xcc161319)
+                  ? colors[VibicColor.background].withValues(alpha: .90)
                   : colors[VibicColor.background],
               border: Border(
                 top: BorderSide(color: colors[VibicColor.chatDivider]),
@@ -709,6 +732,122 @@ class ChatRecordingOverlay extends StatelessWidget {
   }
 }
 
+/// From the front-camera cutout to the recording position. Keep the camera
+/// texture mounted while the timer, lock state and capture progress change.
+class VideoNoteEntrance extends StatelessWidget {
+  const VideoNoteEntrance({
+    super.key,
+    required this.preview,
+    required this.bottom,
+    required this.progress,
+  });
+  final Widget preview;
+  final double bottom, progress;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = VibicPalette.of(context);
+    final top = MediaQuery.viewPaddingOf(context).top;
+    final reduced = MediaQuery.disableAnimationsOf(context);
+    return LayoutBuilder(
+      builder: (context, box) {
+        final width = box.maxWidth;
+        final height = box.maxHeight;
+        final diameter = math.max(
+          0.0,
+          math.min(math.min(width - 32, 420.0), height - top - bottom - 16),
+        );
+        final target = (height + top - bottom) / 2;
+        final origin = math.max(0.0, top * .52);
+        return TweenAnimationBuilder<double>(
+          tween: Tween(begin: reduced ? 1.0 : 0.0, end: 1.0),
+          duration: reduced ? Duration.zero : const Duration(milliseconds: 800),
+          builder: (context, t, camera) {
+            final fade = Curves.easeOut.transform((t / .30).clamp(0.0, 1.0));
+            final travel = const Interval(
+              .22,
+              .76,
+              curve: Cubic(.37, 0, .61, 1),
+            ).transform(t);
+            final grow = const Interval(
+              .21,
+              1,
+              curve: Cubic(.38, .03, .53, 1),
+            ).transform(t);
+            final center = origin + (target - origin) * travel;
+            final scale = .035 + .965 * grow;
+            return Stack(
+              fit: StackFit.expand,
+              children: [
+                ClipRect(
+                  child: BackdropFilter(
+                    filter: ImageFilter.blur(
+                      sigmaX: 18 * fade,
+                      sigmaY: 18 * fade,
+                    ),
+                    child: ColoredBox(
+                      color: colors[VibicColor.background].withValues(
+                        alpha: .92 * fade,
+                      ),
+                    ),
+                  ),
+                ),
+                Positioned(
+                  top: center - diameter / 2,
+                  left: (width - diameter) / 2,
+                  width: diameter,
+                  height: diameter,
+                  child: Transform.scale(
+                    scale: scale,
+                    child: Opacity(
+                      opacity: ((t - .17) / .07).clamp(0, 1),
+                      child: camera,
+                    ),
+                  ),
+                ),
+              ],
+            );
+          },
+          child: DecoratedBox(
+            key: const ValueKey('recording-circle'),
+            decoration: const BoxDecoration(
+              shape: BoxShape.circle,
+              boxShadow: [
+                BoxShadow(
+                  color: Color(0x33000000),
+                  blurRadius: 16,
+                  offset: Offset(0, 6),
+                ),
+              ],
+            ),
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                ClipOval(
+                  child: ColoredBox(
+                    color: const Color(0xff080709),
+                    child: preview,
+                  ),
+                ),
+                if (progress > 0)
+                  Padding(
+                    padding: const EdgeInsets.all(6),
+                    child: CircularProgressIndicator(
+                      value: progress,
+                      strokeCap: StrokeCap.round,
+                      strokeWidth: 3,
+                      color: colors[VibicColor.accent],
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
 class _CameraCircle extends StatelessWidget {
   const _CameraCircle({required this.camera});
 
@@ -719,7 +858,7 @@ class _CameraCircle extends StatelessWidget {
     final controller = camera;
     final size = controller?.value.previewSize;
     if (controller == null || size == null || !controller.value.isInitialized) {
-      return const Center(child: CircularProgressIndicator());
+      return const SizedBox.expand();
     }
     return FittedBox(
       fit: BoxFit.cover,

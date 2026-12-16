@@ -134,6 +134,108 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  testWidgets('folder edits and deletion only change chat membership', (
+    t,
+  ) async {
+    await openPreview(t);
+    Future<void> tap(String text) async {
+      final f = find.text(text);
+      await t.ensureVisible(f.first);
+      await t.pumpAndSettle();
+      await t.tap(f.first);
+      await t.pumpAndSettle();
+    }
+
+    Future<void> manage() async {
+      await t.tap(find.byTooltip('Папки чатов'));
+      await t.pumpAndSettle();
+    }
+
+    Future<void> back() async {
+      await t.binding.handlePopRoute();
+      await t.pumpAndSettle();
+    }
+
+    await manage();
+    await tap('Создать папку');
+    expect(find.text('Редакция'), findsNothing);
+    await t.enterText(find.byType(TextField), 'Все');
+    await tap('Сохранить');
+    expect(find.text('Это название уже занято'), findsOneWidget);
+    await t.enterText(find.byType(TextField), 'Работа');
+    await tap('Анна Петрова');
+    await tap('Сохранить');
+    await back();
+    await tap('Работа');
+    expect(find.text('Анна Петрова'), findsOneWidget);
+    expect(find.text('Команда студии'), findsNothing);
+    await manage();
+    await tap('Работа');
+    await t.enterText(find.byType(TextField), 'Студия');
+    await tap('Команда студии');
+    await tap('Сохранить');
+    await back();
+    expect(find.text('Команда студии'), findsOneWidget);
+    await manage();
+    await tap('Студия');
+    await tap('Удалить папку');
+    await tap('Удалить');
+    await back();
+    expect(find.text('Студия'), findsNothing);
+    expect(find.text('Анна Петрова'), findsOneWidget);
+    expect(find.text('Команда студии'), findsOneWidget);
+  });
+
+  testWidgets('photo zoom, pan and swipe to dismiss', (t) async {
+    await openPreview(t);
+    await t.tap(find.text('Анна Петрова'));
+    await t.pumpAndSettle();
+    await t.tap(
+      find.byWidgetPredicate(
+        (w) => w is Image && w.semanticLabel == 'Фото из переписки',
+      ),
+    );
+    await t.pumpAndSettle();
+    final viewer = find.byType(InteractiveViewer);
+    final controller = t
+        .widget<InteractiveViewer>(viewer)
+        .transformationController!;
+    Future<void> doubleTap() async {
+      await t.tap(viewer);
+      await t.pump(const Duration(milliseconds: 60));
+      await t.tap(viewer);
+      await t.pumpAndSettle();
+    }
+
+    await doubleTap();
+    expect(controller.value.getMaxScaleOnAxis(), closeTo(3, .01));
+    await t.drag(viewer, const Offset(0, 200));
+    await t.pumpAndSettle();
+    expect(find.byType(PhotoViewer), findsOneWidget);
+    await doubleTap();
+    expect(controller.value.getMaxScaleOnAxis(), closeTo(1, .01));
+    await t.drag(viewer, const Offset(0, 230));
+    await t.pumpAndSettle();
+    expect(find.byType(PhotoViewer), findsNothing);
+  });
+
+  testWidgets('tapping text or a vertical swipe dismisses the iOS keyboard', (
+    t,
+  ) async {
+    await t.pumpWidget(const VibicApp());
+    await t.pumpAndSettle();
+    for (final swipe in [false, true]) {
+      await t.showKeyboard(find.byType(TextField));
+      expect(t.testTextInput.isVisible, isTrue);
+      if (swipe) {
+        await t.drag(find.text('Вход в Vibic'), const Offset(0, 50));
+      } else {
+        await t.tap(find.text('Вход в Vibic'));
+      }
+      await t.pumpAndSettle();
+      expect(t.testTextInput.isVisible, isFalse);
+    }
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
   testWidgets('photos open full screen and can be forwarded from the viewer', (
     tester,
   ) async {
@@ -350,6 +452,73 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Чаты не найдены'), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  for (final type in [MessageType.voice, MessageType.videoNote]) {
+    testWidgets('short $type feedback stays above the composer and expires', (
+      t,
+    ) async {
+      await openPreview(t, width: 320);
+      await t.tap(find.text('Команда студии'));
+      await t.pumpAndSettle();
+      final input = find.byType(TextField);
+      final original = t.getRect(input);
+      await t.tap(
+        find
+            .byType(RecordingGestureButton)
+            .at(type == MessageType.voice ? 1 : 0),
+      );
+      await t.pumpAndSettle();
+      expect(find.text('Удерживай кнопку для записи'), findsOneWidget);
+      expect(find.byType(SnackBar), findsNothing);
+      await t.pump(const Duration(seconds: 1));
+      // Finish a zero-length capture without opening device hardware.
+      final recorder = t
+          .widgetList<ListenableBuilder>(find.byType(ListenableBuilder))
+          .map((w) => w.listenable)
+          .whereType<ChatRecorder>()
+          .single;
+      recorder.type = type;
+      await recorder.finish(send: true);
+      await t.pumpAndSettle();
+      final notice = find.text('Запись слишком короткая.');
+      expect(find.text('Удерживай кнопку для записи'), findsNothing);
+      expect(t.getRect(input), original);
+      expect(t.getBottomLeft(notice).dy, lessThan(original.top));
+      expect(
+        t.getBottomLeft(find.text('13:15')).dy,
+        lessThan(t.getTopLeft(notice).dy),
+      );
+      await t.tap(input);
+      t.view.viewInsets = const FakeViewPadding(bottom: 310);
+      addTearDown(t.view.resetViewInsets);
+      await t.pumpAndSettle();
+      expect(t.getBottomLeft(notice).dy, lessThan(t.getTopLeft(input).dy));
+      expect(find.byType(SnackBar), findsNothing);
+      await t.pump(const Duration(seconds: 4));
+      await t.pumpAndSettle();
+      expect(notice, findsNothing);
+    }, variant: TargetPlatformVariant(<TargetPlatform>{TargetPlatform.iOS}));
+  }
+
+  testWidgets('message hint stays centered before and after focus', (
+    tester,
+  ) async {
+    await openPreview(tester);
+    await tester.tap(find.text('Команда студии'));
+    await tester.pumpAndSettle();
+
+    void expectCenteredHint() {
+      expect(
+        tester.getCenter(find.text('Сообщение')).dy,
+        closeTo(tester.getCenter(find.byType(TextField)).dy, 1),
+      );
+    }
+
+    expectCenteredHint();
+    await tester.tap(find.byType(TextField));
+    await tester.pumpAndSettle();
+    expectCenteredHint();
   });
 
   testWidgets('short outgoing messages stay compact above the keyboard', (
@@ -601,6 +770,10 @@ void main() {
       await tester.enterText(find.byType(TextField), 'несуществующий');
       await tester.pumpAndSettle();
       expect(find.text('Чаты не найдены'), findsOneWidget);
+      expect(find.text('Попробуйте другое название'), findsOneWidget);
+      await tester.tap(find.byTooltip('Очистить поиск'));
+      await tester.pumpAndSettle();
+      expect(find.text('Команда студии'), findsOneWidget);
       await tester.enterText(find.byType(TextField), 'команда');
       await tester.pumpAndSettle();
       await tester.tap(find.text('Команда студии'));

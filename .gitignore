@@ -23,3 +23,5 @@ key.properties
 .DS_Store
 android/hs_err_pid*.log
 android/replay_pid*.log
+/ios/Flutter/GeneratedDemo.plist
+/ios/Flutter/GeneratedInternal.plist

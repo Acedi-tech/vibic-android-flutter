@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'demo_mode.dart';
 import 'chats.dart';
 import 'theme.dart';
 import 'vibic_api.dart';
@@ -178,7 +179,16 @@ class _PhoneFormat extends TextInputFormatter {
 }
 
 class LoginScreen extends StatefulWidget {
-  const LoginScreen({this.api, this.onSignedIn, super.key});
+  const LoginScreen({this.api, this.onSignedIn, super.key})
+    : _onDemoLogin = null;
+
+  const LoginScreen.preview(ValueChanged<String> onLogin, {super.key})
+    : assert(localDemoEnabled),
+      api = null,
+      onSignedIn = null,
+      _onDemoLogin = onLogin;
+
+  final ValueChanged<String>? _onDemoLogin;
 
   final VibicApi? api;
   final ValueChanged<VibicJson>? onSignedIn;
@@ -234,6 +244,8 @@ class _LoginScreenState extends State<LoginScreen> {
     if (!mounted || verified == null) return;
     if (api != null) {
       widget.onSignedIn!(verified);
+    } else if (localDemoEnabled && widget._onDemoLogin != null) {
+      widget._onDemoLogin!(number);
     } else {
       Navigator.pushReplacement(
         context,
@@ -294,6 +306,8 @@ class _LoginScreenState extends State<LoginScreen> {
         Text(
           widget.api == null
               ? 'Демовход без отправки SMS.'
+              : widget.api!.testStand
+              ? 'Тестовый сервер HTTP. Используйте только тестовый номер.'
               : 'Отправим код подтверждения по SMS.',
           style: hint,
         ),
@@ -449,6 +463,8 @@ class _CodeScreenState extends State<_CodeScreen> {
                 child: Text(
                   widget.api == null
                       ? 'Демокод для номера'
+                      : widget.api!.testStand
+                      ? 'Код тестового сервера для номера'
                       : 'SMS отправлено на номер',
                   style: hint,
                 ),
@@ -470,6 +486,7 @@ class _CodeScreenState extends State<_CodeScreen> {
                     fixedSize: const Size(174, 44),
                     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                     textStyle: const TextStyle(
+                      fontFamily: 'Inter',
                       fontSize: 15,
                       fontWeight: FontWeight.w500,
                     ),

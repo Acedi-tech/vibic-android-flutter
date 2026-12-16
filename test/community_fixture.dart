@@ -10,7 +10,10 @@ http.Response json(Object data, [int status = 200]) => http.Response.bytes(
   status,
   headers: {'content-type': 'application/json'},
 );
-VibicApi makeApi(MockClientHandler handler) {
+VibicApi makeApi(
+  MockClientHandler handler, {
+  List<Map<String, Object?>> chats = const [],
+}) {
   final uri = Uri.parse('https://vibes.invalid/v2');
   FlutterSecureStorage.setMockInitialValues({'vibic.refresh.$uri': 'old'});
   return VibicApi(
@@ -27,7 +30,7 @@ VibicApi makeApi(MockClientHandler handler) {
         case '/v2/me':
           return json({'id': 'me', 'first_name': 'Имя'});
         case '/v2/chats':
-          return json({'items': [], 'next_cursor': null});
+          return json({'items': chats, 'next_cursor': null});
       }
       return handler(r);
     }),

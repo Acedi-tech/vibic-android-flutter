@@ -1,6 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:qr_flutter/qr_flutter.dart';
+
+import 'dart:io';
+
+import 'demo_space.dart';
+import 'prototype_tools.dart';
 
 import 'demo_chats.dart';
 import 'photo_viewer.dart';
@@ -26,22 +32,26 @@ class ContactProfileScreen extends StatefulWidget {
     required this.muted,
     required this.onContactChanged,
     required this.onMuteChanged,
-    required this.onFindMessage,
+    required this.onSearch,
     this.photos,
     this.loadMedia,
+    this.space,
+    this.onOpenLocal,
     this.online,
     super.key,
   });
 
   final PhotoLoader? photos;
   final PreviewChat chat;
+  final DemoSpace? space;
+  final ValueChanged<PreviewChat>? onOpenLocal;
   final bool? online;
   final List<PreviewMessage> messages;
   final bool contactAdded;
   final bool muted;
   final ValueChanged<bool>? onContactChanged;
   final Future<void> Function(bool) onMuteChanged;
-  final ValueChanged<int> onFindMessage;
+  final Future<PreviewMessage?> Function(BuildContext) onSearch;
   final Future<Uri> Function(String)? loadMedia;
 
   @override
@@ -53,6 +63,7 @@ class _ContactProfileScreenState extends State<ContactProfileScreen> {
   late bool _contactAdded = widget.contactAdded;
   late bool _muted = widget.muted;
   bool _savingMute = false;
+  bool _large = false;
 
   static const _annaPhotos = [
     'profile-photo-1.png',
@@ -126,42 +137,63 @@ class _ContactProfileScreenState extends State<ContactProfileScreen> {
     }
   }
 
-  void _showQrCode(String username) {
-    final link = 'https://vibic.app/$username';
-    showDialog<void>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text('@$username'),
-        content: Center(
-          heightFactor: 1,
-          child: QrImageView(
-            data: link,
-            size: 176,
-            backgroundColor: Colors.white,
-            semanticsLabel: 'QR-код профиля',
-          ),
+  void _showQrCode(String username) => showVibicCode(
+    context,
+    name: '@$username',
+    url: 'https://vibic.app/$username',
+    space: widget.space,
+  );
+
+  Future<void> _openItem(String title, String subtitle) async {
+    if (_tab == _ProfileTab.vibes) {
+      final target = demoChats.firstWhere((c) => c.name == title);
+      if (widget.space?.chats.contains(target) == true &&
+          widget.onOpenLocal != null) {
+        Navigator.pop(context);
+        widget.onOpenLocal!(target);
+      } else {
+        notice(context, 'Сообщество недоступно');
+      }
+    } else if (_tab == _ProfileTab.links) {
+      try {
+        if (await prototypePlatform.invokeMethod<bool>(
+              'openSampleLink',
+              'https://$subtitle',
+            ) ==
+            true)
+          return;
+      } catch (_) {}
+      if (mounted) await _copy('https://$subtitle', 'Ссылка скопирована');
+    } else {
+      final text = title.endsWith('pdf')
+          ? 'Маршрут на выходные\n\n08:00  Вход в парк\n09:15  Сосновая тропа\n11:00  Смотровая площадка\n12:30  Привал у озера'
+          : 'Список вещей\n\n• Вода и перекус\n• Дождевик\n• Фотоаппарат и плёнка\n• Карта маршрута';
+      await showDialog<void>(
+        context: context,
+        builder: (c) => AlertDialog(
+          title: Text(title),
+          content: SelectableText(text),
+          actions: [
+            TextButton(
+              onPressed: () {
+                Navigator.pop(c);
+                _copy(text, 'Текст скопирован');
+              },
+              child: const Text('Скопировать текст'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(c),
+              child: const Text('Закрыть'),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () {
-              Navigator.of(context).pop();
-              _copy(link, 'Ссылка на профиль скопирована');
-            },
-            child: const Text('Скопировать ссылку'),
-          ),
-        ],
-      ),
-    );
+      );
+    }
   }
 
   Future<void> _search() async {
-    final index = await showSearch<int?>(
-      context: context,
-      delegate: _ProfileMessageSearch(widget.messages),
-    );
-    if (!mounted || index == null) return;
-    widget.onFindMessage(index);
-    Navigator.of(context).pop();
+    final message = await widget.onSearch(context);
+    if (mounted && message != null) Navigator.of(context).pop(message);
   }
 
   @override
@@ -182,20 +214,47 @@ class _ContactProfileScreenState extends State<ContactProfileScreen> {
                 child: Center(
                   child: Column(
                     children: [
-                      InkWell(
-                        customBorder: const CircleBorder(),
-                        onTap: widget.photos != null && avatarId != null
-                            ? () => _showServerPhoto(avatarId)
-                            : avatar == null
-                            ? null
-                            : () => _showPhoto(avatar),
-                        child: ChatAvatar(
-                          chat,
-                          size: 90,
-                          image: avatar,
-                          loadMedia: widget.loadMedia,
+                      if (widget.space != null && avatar != null)
+                        GestureDetector(
+                          onTap: () => setState(() => _large = !_large),
+                          onVerticalDragEnd: (v) => setState(
+                            () => _large = (v.primaryVelocity ?? 0) > 0,
+                          ),
+                          child: AnimatedContainer(
+                            duration: MediaQuery.disableAnimationsOf(context)
+                                ? Duration.zero
+                                : const Duration(milliseconds: 260),
+                            curve: Curves.easeOutCubic,
+                            width: _large
+                                ? MediaQuery.sizeOf(context).width
+                                : 90,
+                            height: _large ? 300 : 90,
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(
+                                _large ? 0 : 45,
+                              ),
+                              image: DecorationImage(
+                                image: AssetImage('assets/$avatar'),
+                                fit: BoxFit.cover,
+                              ),
+                            ),
+                          ),
+                        )
+                      else
+                        InkWell(
+                          customBorder: const CircleBorder(),
+                          onTap: widget.photos != null && avatarId != null
+                              ? () => _showServerPhoto(avatarId)
+                              : avatar == null
+                              ? null
+                              : () => _showPhoto(avatar),
+                          child: ChatAvatar(
+                            chat,
+                            size: 90,
+                            image: avatar,
+                            loadMedia: widget.loadMedia,
+                          ),
                         ),
-                      ),
                       const SizedBox(height: 9),
                       Padding(
                         padding: const EdgeInsets.symmetric(horizontal: 20),
@@ -260,6 +319,19 @@ class _ContactProfileScreenState extends State<ContactProfileScreen> {
                                   'Ссылка на профиль скопирована',
                                 ),
                                 child: const Text('Поделиться профилем'),
+                              ),
+                            if (widget.space != null && chat.peerId != null)
+                              PopupMenuItem<void>(
+                                onTap: () => setState(() {
+                                  final blocks = widget.space!.blocked;
+                                  if (blocks.remove(chat.peerId) == null)
+                                    blocks[chat.peerId!] = chat;
+                                }),
+                                child: Text(
+                                  widget.space!.blocked.containsKey(chat.peerId)
+                                      ? 'Разблокировать'
+                                      : 'Заблокировать',
+                                ),
                               ),
                             PopupMenuItem<void>(
                               onTap: () => _copy(chat.name, 'Имя скопировано'),
@@ -443,17 +515,21 @@ class _ContactProfileScreenState extends State<ContactProfileScreen> {
           ],
         );
       }
+      final local = widget.messages.where(
+        (m) => m.type == MessageType.photo && m.mediaPath != null,
+      );
       final photos = _isAnna
           ? _annaPhotos
           : widget.messages
                 .where(
                   (message) =>
                       message.type == MessageType.photo &&
-                      message.mediaId == null,
+                      message.mediaId == null &&
+                      message.mediaPath == null,
                 )
                 .map((message) => message.content)
                 .toList();
-      if (photos.isNotEmpty) {
+      if (photos.isNotEmpty || local.isNotEmpty) {
         return GridView.count(
           crossAxisCount: 4,
           crossAxisSpacing: 2,
@@ -461,6 +537,20 @@ class _ContactProfileScreenState extends State<ContactProfileScreen> {
           shrinkWrap: true,
           physics: const NeverScrollableScrollPhysics(),
           children: [
+            for (final m in local)
+              InkWell(
+                onTap: () => Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => PhotoViewer(
+                      localPath: m.mediaPath,
+                      author: m.outgoing ? 'Вы' : widget.chat.name,
+                      time: m.time,
+                    ),
+                  ),
+                ),
+                child: Image.file(File(m.mediaPath!), fit: BoxFit.cover),
+              ),
             for (final asset in photos)
               InkWell(
                 onTap: () => _showPhoto(asset),
@@ -496,6 +586,7 @@ class _ContactProfileScreenState extends State<ContactProfileScreen> {
       children: [
         for (final (title, subtitle, icon) in entries)
           ListTile(
+            onTap: () => _openItem(title, subtitle),
             contentPadding: const EdgeInsets.only(left: 14, right: 14),
             title: Text(
               title,
@@ -638,11 +729,14 @@ class _ProfileField extends StatelessWidget {
   }
 }
 
-class _ProfileMessageSearch extends SearchDelegate<int?> {
-  _ProfileMessageSearch(this.messages)
+// Only the search route owns the scanned pages. Searching never advances the
+// read cursor or replaces the chat's visible history until the user picks a hit.
+class ProfileMessageSearch extends SearchDelegate<PreviewMessage?> {
+  ProfileMessageSearch(this.messages, {this.loadMore})
     : super(searchFieldLabel: 'Поиск в переписке');
 
   final List<PreviewMessage> messages;
+  final Future<bool> Function()? loadMore;
 
   @override
   Widget buildLeading(BuildContext context) =>
@@ -662,22 +756,129 @@ class _ProfileMessageSearch extends SearchDelegate<int?> {
   Widget buildResults(BuildContext context) => buildSuggestions(context);
 
   @override
-  Widget buildSuggestions(BuildContext context) {
-    final search = query.trim().toLowerCase();
-    if (search.isEmpty) return const SizedBox.shrink();
-    final matches = [
-      for (var i = messages.length - 1; i >= 0; i--)
-        if (messages[i].preview.toLowerCase().contains(search)) i,
-    ];
-    if (matches.isEmpty)
+  Widget buildSuggestions(BuildContext context) => _MessageResults(
+    query: query.trim().toLowerCase(),
+    messages: messages,
+    loadMore: loadMore,
+    select: (m) => close(context, m),
+  );
+}
+
+class _MessageResults extends StatefulWidget {
+  const _MessageResults({
+    required this.query,
+    required this.messages,
+    required this.loadMore,
+    required this.select,
+  });
+  final String query;
+  final List<PreviewMessage> messages;
+  final Future<bool> Function()? loadMore;
+  final ValueChanged<PreviewMessage> select;
+  @override
+  State<_MessageResults> createState() => _MessageResultsState();
+}
+
+class _MessageResultsState extends State<_MessageResults> {
+  bool _loading = false;
+  bool _failed = false;
+  late bool _more = widget.loadMore != null;
+  Timer? _delay;
+
+  void _schedule() {
+    _delay?.cancel();
+    if (_more && widget.query.isNotEmpty && !_loading) {
+      _delay = Timer(const Duration(milliseconds: 320), _scan);
+    }
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _schedule();
+  }
+
+  @override
+  void didUpdateWidget(_MessageResults old) {
+    super.didUpdateWidget(old);
+    if (old.query != widget.query) _schedule();
+  }
+
+  @override
+  void dispose() {
+    _delay?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _scan() async {
+    if (!mounted || _loading || !_more || widget.query.isEmpty) return;
+    _delay?.cancel();
+    setState(() {
+      _loading = true;
+      _failed = false;
+    });
+    try {
+      // Bound automatic traffic for very long histories. The user can continue.
+      for (var i = 0; i < 8 && _more; i++) {
+        if (!mounted ||
+            widget.query.isEmpty ||
+            ModalRoute.isCurrentOf(context) != true)
+          break;
+        _more = await widget.loadMore!();
+        if (!mounted) return;
+        setState(() {});
+      }
+    } on VibicProblem {
+      _failed = true;
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (widget.query.isEmpty) return const SizedBox.shrink();
+    final matches = widget.messages.reversed
+        .where((m) => m.preview.toLowerCase().contains(widget.query))
+        .toList();
+    final pending = _loading || (_delay?.isActive ?? false);
+    if (matches.isEmpty && !_more && !pending)
       return const Center(child: Text('Сообщения не найдены'));
-    return ListView(
+    return Column(
       children: [
-        for (final index in matches)
-          ListTile(
-            title: Text(messages[index].preview),
-            subtitle: Text(messages[index].time),
-            onTap: () => close(context, index),
+        if (pending) const LinearProgressIndicator(),
+        Expanded(
+          child: ListView.builder(
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+            itemCount: matches.length,
+            itemBuilder: (_, i) {
+              final m = matches[i];
+              final d = m.createdAt?.toLocal();
+              return ListTile(
+                title: Text(
+                  m.preview,
+                  maxLines: 3,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                subtitle: Text(
+                  d == null
+                      ? m.time
+                      : '${d.day}.${d.month}.${d.year} · ${m.time}',
+                ),
+                onTap: () => widget.select(m),
+              );
+            },
+          ),
+        ),
+        if (_more && !pending)
+          SafeArea(
+            top: false,
+            child: TextButton(
+              onPressed: _scan,
+              child: Text(
+                _failed ? 'Не удалось загрузить. Повторить' : 'Искать дальше',
+              ),
+            ),
           ),
       ],
     );

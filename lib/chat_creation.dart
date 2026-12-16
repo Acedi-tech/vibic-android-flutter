@@ -1,5 +1,9 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'dart:typed_data';
+
+import 'demo_space.dart';
+import 'prototype_tools.dart';
 import 'chat_api.dart';
 import 'demo_chats.dart';
 import 'theme.dart';
@@ -125,6 +129,7 @@ class _GroupParticipantsScreenState extends State<GroupParticipantsScreen> {
                 child: FilledButton(
                   style: FilledButton.styleFrom(
                     backgroundColor: colors[VibicColor.composeAction],
+                    foregroundColor: Colors.white,
                     padding: EdgeInsets.zero,
                     shape: const CircleBorder(),
                   ),
@@ -161,6 +166,9 @@ class _ChatCreationScreenState extends State<ChatCreationScreen> {
   bool _saving = false;
   String? _error;
 
+  bool _allowInvites = true;
+  Uint8List? _avatar;
+  bool get _demo => widget.api.api is DemoAccount;
   bool get _channel => widget.invitees == null;
 
   @override
@@ -208,7 +216,25 @@ class _ChatCreationScreenState extends State<ChatCreationScreen> {
           );
         }
       }
-      if (mounted) Navigator.pop(context, chat);
+      if (mounted)
+        Navigator.pop(
+          context,
+          _demo
+              ? PreviewChat(
+                  name: chat.name,
+                  preview: chat.preview,
+                  time: chat.time,
+                  type: chat.type,
+                  isChannel: chat.isChannel,
+                  localMembers: chat.localMembers,
+                  username: chat.username,
+                  initials: chat.initials,
+                  bio: chat.bio,
+                  allowInvites: _allowInvites,
+                  localAvatar: _avatar,
+                )
+              : chat,
+        );
     } on VibicProblem catch (error) {
       if (mounted) setState(() => _error = error.message);
     } finally {
@@ -219,11 +245,13 @@ class _ChatCreationScreenState extends State<ChatCreationScreen> {
   @override
   Widget build(BuildContext context) {
     final colors = VibicPalette.of(context);
+    final keyboard = MediaQuery.viewInsetsOf(context).bottom > 0;
+    final compact = keyboard && _channel;
     final action = _channel ? 'Создать вайб' : 'Создать сообщество';
     return PopScope(
       canPop: !_saving,
       child: ScreenFrame(
-        minimum: const EdgeInsets.only(top: 40, bottom: 40),
+        minimum: EdgeInsets.only(top: 40, bottom: _channel ? 0 : 40),
         child: Column(
           children: [
             _CreationHeader(
@@ -236,31 +264,56 @@ class _ChatCreationScreenState extends State<ChatCreationScreen> {
                 child: ListView(
                   keyboardDismissBehavior:
                       ScrollViewKeyboardDismissBehavior.onDrag,
-                  padding: const EdgeInsets.fromLTRB(16, 24, 16, 0),
+                  padding: EdgeInsets.fromLTRB(16, compact ? 6 : 24, 16, 12),
                   children: [
                     Center(
-                      child: ValueListenableBuilder<TextEditingValue>(
-                        valueListenable: _name,
-                        builder: (context, value, _) => CircleAvatar(
-                          radius: 44,
-                          backgroundColor: const Color(0xff4b59a0),
-                          foregroundColor: Colors.white,
-                          child: Text(
-                            value.text
-                                    .trim()
-                                    .characters
-                                    .firstOrNull
-                                    ?.toUpperCase() ??
-                                (_channel ? 'В' : 'С'),
-                            style: const TextStyle(
-                              fontSize: 27,
-                              fontWeight: FontWeight.w600,
+                      child: Stack(
+                        alignment: Alignment.bottomRight,
+                        children: [
+                          ValueListenableBuilder<TextEditingValue>(
+                            valueListenable: _name,
+                            builder: (context, value, _) => CircleAvatar(
+                              radius: compact ? 26 : 44,
+                              backgroundImage: _avatar == null
+                                  ? null
+                                  : MemoryImage(_avatar!),
+                              backgroundColor: const Color(0xff4b59a0),
+                              foregroundColor: Colors.white,
+                              child: _avatar != null
+                                  ? null
+                                  : Text(
+                                      value.text
+                                              .trim()
+                                              .characters
+                                              .firstOrNull
+                                              ?.toUpperCase() ??
+                                          (_channel ? 'В' : 'С'),
+                                      style: const TextStyle(
+                                        fontSize: 27,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
                             ),
                           ),
-                        ),
+                          if (_demo)
+                            IconButton.filled(
+                              tooltip: 'Выбрать фото',
+                              onPressed: _saving
+                                  ? null
+                                  : () async {
+                                      final photo = await chooseAvatar(context);
+                                      if (mounted && photo != null)
+                                        setState(() => _avatar = photo);
+                                    },
+                              icon: const Icon(
+                                Icons.camera_alt_outlined,
+                                size: 18,
+                              ),
+                            ),
+                        ],
                       ),
                     ),
-                    const SizedBox(height: 54),
+                    SizedBox(height: compact ? 12 : 54),
                     _field(
                       label: _channel ? 'НАЗВАНИЕ ВАЙБА' : 'НАЗВАНИЕ',
                       hint: _channel ? 'Название вайба' : 'Название сообщества',
@@ -291,6 +344,16 @@ class _ChatCreationScreenState extends State<ChatCreationScreen> {
                       limit: 255,
                       lines: 3,
                     ),
+                    if (_demo && !_channel)
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('Приглашения от участников'),
+                        subtitle: const Text(
+                          'Разрешить участникам приглашать людей в сообщество',
+                        ),
+                        value: _allowInvites,
+                        onChanged: (v) => setState(() => _allowInvites = v),
+                      ),
                     if (_error case final error?)
                       Padding(
                         padding: const EdgeInsets.only(top: 8),
@@ -304,7 +367,12 @@ class _ChatCreationScreenState extends State<ChatCreationScreen> {
               ),
             ),
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+              padding: EdgeInsets.fromLTRB(
+                16,
+                8,
+                16,
+                _channel ? (keyboard ? 8 : 12) : 16,
+              ),
               child: SizedBox(
                 width: double.infinity,
                 height: 52,
@@ -312,6 +380,7 @@ class _ChatCreationScreenState extends State<ChatCreationScreen> {
                   onPressed: _saving ? null : _save,
                   style: FilledButton.styleFrom(
                     backgroundColor: colors[VibicColor.composeAction],
+                    foregroundColor: Colors.white,
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(18),
                     ),
@@ -353,7 +422,9 @@ class _ChatCreationScreenState extends State<ChatCreationScreen> {
         TextFormField(
           controller: controller,
           enabled: !_saving,
+          scrollPadding: const EdgeInsets.only(top: 26, bottom: 24),
           maxLines: lines,
+          minLines: _channel ? 1 : null,
           maxLength: limit,
           autocorrect: prefix == null,
           textCapitalization: prefix == null
@@ -363,16 +434,30 @@ class _ChatCreationScreenState extends State<ChatCreationScreen> {
           decoration: InputDecoration(
             hintText: hint,
             prefixText: prefix,
-            filled: true,
+            filled: !_channel,
             fillColor: colors[VibicColor.surface],
-            contentPadding: const EdgeInsets.symmetric(
+            contentPadding: EdgeInsets.symmetric(
               horizontal: 14,
-              vertical: 20,
+              vertical: _channel ? 12 : 20,
             ),
-            border: OutlineInputBorder(
-              borderSide: BorderSide.none,
-              borderRadius: BorderRadius.circular(14),
-            ),
+            enabledBorder: _channel
+                ? UnderlineInputBorder(
+                    borderSide: BorderSide(
+                      color: colors[VibicColor.chatDivider],
+                    ),
+                  )
+                : null,
+            focusedBorder: _channel
+                ? UnderlineInputBorder(
+                    borderSide: BorderSide(color: colors[VibicColor.accent]),
+                  )
+                : null,
+            border: _channel
+                ? const UnderlineInputBorder()
+                : OutlineInputBorder(
+                    borderSide: BorderSide.none,
+                    borderRadius: BorderRadius.circular(14),
+                  ),
           ),
         ),
       ],
@@ -404,13 +489,16 @@ class _CreationHeader extends StatelessWidget {
         ),
         Positioned(
           left: 12,
+          top: 0,
+          bottom: 0,
+          width: 40,
           child: IconButton(
             tooltip: 'Назад',
             onPressed: canGoBack ? () => Navigator.of(context).pop() : null,
             style: IconButton.styleFrom(
               backgroundColor: VibicPalette.of(context)[VibicColor.chatMenu],
             ),
-            icon: const AssetIcon('profile-back', 18),
+            icon: const AssetIcon('account-back', 20),
           ),
         ),
       ],

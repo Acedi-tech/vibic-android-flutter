@@ -1,0 +1,4 @@
+#include "Vibic.xcconfig"
+VIBIC_LOCAL_DEMO = YES
+VIBIC_RUNNER_PLIST = Flutter/GeneratedDemo.plist
+CODE_SIGN_ENTITLEMENTS =

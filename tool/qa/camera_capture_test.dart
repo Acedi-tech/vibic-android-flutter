@@ -189,7 +189,11 @@ void main() {
         expect(sent.single.type, MessageType.videoNote);
         expect(sent.single.duration!.inMilliseconds, greaterThanOrEqualTo(350));
       }
-      expect(errors.length, cause == 'short' ? 1 : 0);
+      expect(errors, isEmpty);
+      expect(
+        recording.hint,
+        cause == 'short' ? 'Запись слишком короткая.' : null,
+      );
     });
   }
   // The recorder measures real capture duration with Stopwatch. Keep this

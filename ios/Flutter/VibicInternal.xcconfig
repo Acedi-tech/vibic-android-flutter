@@ -1,0 +1,5 @@
+#include "Vibic.xcconfig"
+// Only for the private TestFlight build on the fixed test server.
+VIBIC_TESTFLIGHT_STAND = YES
+VIBIC_RUNNER_PLIST = Flutter/GeneratedInternal.plist
+CODE_SIGN_ENTITLEMENTS =

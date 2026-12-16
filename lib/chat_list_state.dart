@@ -42,7 +42,13 @@ class ChatListNotice extends StatelessWidget {
           SliverFillRemaining(
             hasScrollBody: false,
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 16, 16, 145),
+              // Figma 461:6 centers the iOS notice 12.5 pt above mid-screen.
+              padding: EdgeInsets.fromLTRB(
+                16,
+                16,
+                16,
+                Theme.of(context).platform == TargetPlatform.iOS ? 185 : 145,
+              ),
               child: Center(
                 child: SizedBox(
                   width: 340,

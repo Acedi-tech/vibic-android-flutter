@@ -5,6 +5,54 @@ import 'package:http/testing.dart';
 import 'package:vibic_flutter_preview/vibic_api.dart';
 
 void main() {
+  test('normal iOS release rejects an opt-in debug HTTP server', () {
+    Uri? endpoint({
+      bool iosDebug = true,
+      bool internal = true,
+      bool testFlight = false,
+      bool demo = false,
+      String? url,
+    }) => configuredApiEndpoint(
+      android: false,
+      iosDebug: iosDebug,
+      iosInternalTestFlight: testFlight,
+      internalHttp: internal,
+      hasDemoFlag: demo,
+      apiUrl: url,
+    );
+    expect(endpoint().toString(), 'http://176.123.162.135:8080/v2');
+    expect(endpoint(iosDebug: false), isNull);
+    expect(
+      endpoint(iosDebug: false, testFlight: true).toString(),
+      internalV2Url,
+    );
+    expect(
+      endpoint(iosDebug: false, testFlight: true, internal: false),
+      isNull,
+    );
+    expect(endpoint(iosDebug: false, testFlight: true, demo: true), isNull);
+    expect(
+      endpoint(
+        iosDebug: false,
+        testFlight: true,
+        url: 'https://example.org/v2',
+      ),
+      isNull,
+    );
+    expect(endpoint(internal: false), isNull);
+    expect(endpoint(url: ''), isNull);
+    expect(endpoint(url: 'https://example.org/v2'), isNull);
+    expect(endpoint(demo: true), isNull);
+    expect(endpoint(internal: false, url: internalV2Url), isNull);
+    expect(
+      endpoint(
+        iosDebug: false,
+        internal: false,
+        url: 'https://example.org/v2',
+      )?.scheme,
+      'https',
+    );
+  });
   test('release URL has a single secure origin and a canonical API path', () {
     expect(
       secureApiEndpoint('https://api.example.org:8443/v2/').toString(),

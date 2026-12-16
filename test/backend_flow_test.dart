@@ -8,7 +8,6 @@ import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:vibic_flutter_preview/chat_api.dart';
 import 'package:vibic_flutter_preview/demo_chats.dart';
-import 'package:vibic_flutter_preview/chat_recording.dart';
 import 'package:vibic_flutter_preview/main.dart';
 import 'package:vibic_flutter_preview/vibic_api.dart';
 
@@ -43,6 +42,116 @@ void main() {
       contactsChannel,
       null,
     ),
+  );
+
+  testWidgets(
+    'failed stand check cannot show an offline profile or demo chats',
+    (t) async {
+      var requests = 0;
+      final api = VibicApi(
+        baseUrl: Uri.parse(internalV2Url),
+        client: MockClient((request) async {
+          expectSync(request.url.path, '/v2/health');
+          expectSync(request.method, 'GET');
+          expectSync(request.headers.containsKey('authorization'), isFalse);
+          return _json({'status': ++requests == 1 ? 'down' : 'ok'});
+        }),
+      );
+      await t.pumpWidget(VibicApp(api: api));
+      await t.pumpAndSettle();
+      expect(find.text('Повторить'), findsOneWidget);
+      expect(find.text('Анна Петрова'), findsNothing);
+      expect(find.byType(TextField), findsNothing);
+      await t.tap(find.text('Повторить'));
+      await t.pumpAndSettle();
+      expect(find.text('Вход в Vibic'), findsOneWidget);
+      expect(requests, 2);
+    },
+  );
+
+  testWidgets(
+    'iOS test stand uses server authorization and never persists HTTP credentials',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(402, 874);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      final calls = <String>[];
+      final client = MockClient((request) async {
+        expectSync(request.url.origin, Uri.parse(internalV2Url).origin);
+        expectSync(request.followRedirects, isFalse);
+        final route = '${request.method} ${request.url.path}';
+        calls.add(route);
+        switch (route) {
+          case 'GET /v2/health':
+            expectSync(request.headers, isNot(contains('authorization')));
+            return _json({'status': 'ok'});
+          case 'POST /v2/auth/send-code':
+            expectSync(jsonDecode(request.body), {'phone': '+79991234567'});
+            return _json({'retry_after': 60, 'code_length': 6}, 202);
+          case 'POST /v2/auth/verify-code':
+            if (jsonDecode(request.body)['code'] == '123456') {
+              return _json({'code': 'invalid_code'}, 422);
+            }
+            expectSync(jsonDecode(request.body), {
+              'phone': '+79991234567',
+              'code': '482913',
+              'platform': 'ios',
+              'device_name': 'iPhone',
+            });
+            return _json({
+              ..._tokens('ios'),
+              'user': {'id': 'me', 'first_name': 'Анна'},
+            });
+          case 'GET /v2/chats':
+            expectSync(request.headers['authorization'], 'Bearer access-ios');
+            return _json({'items': [], 'next_cursor': null});
+          default:
+            throw StateError('Unexpected operation $route');
+        }
+      });
+      VibicApi fresh() => VibicApi(
+        baseUrl: Uri.parse(internalV2Url),
+        client: client,
+        socketConnector: null,
+      );
+      final api = fresh();
+
+      await tester.pumpWidget(VibicApp(api: api));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('тестовый номер'), findsOneWidget);
+      await tester.enterText(find.byType(TextField), '9991234567');
+      await tester.tap(find.text('Продолжить'));
+      await tester.pump();
+
+      await tester.pumpAndSettle();
+      expect(find.text('Введите код'), findsOneWidget);
+      expect(find.textContaining('123456'), findsNothing);
+      await tester.enterText(find.byType(TextField), '123456');
+      await tester.pumpAndSettle();
+      expect(find.text('Сервер отклонил тестовый код.'), findsOneWidget);
+      expect(find.text('Профиль'), findsNothing);
+      expect(calls.where((r) => r.endsWith('/chats')), isEmpty);
+      await tester.enterText(find.byType(TextField), '482913');
+      await tester.pumpAndSettle();
+      expect(find.text('Профиль'), findsOneWidget);
+      expect(find.text('Чатов пока нет'), findsOneWidget);
+      expect(find.text('Анна Петрова'), findsNothing);
+      expect(find.text('Команда студии'), findsNothing);
+      expect(calls.first, 'GET /v2/health');
+      expect(calls.where((r) => r.endsWith('/chats')), hasLength(2));
+      expect(calls.where((r) => r.endsWith('/send-code')), hasLength(1));
+      expect(calls.where((r) => r.endsWith('/verify-code')), hasLength(2));
+      expect(calls, contains('GET /v2/chats'));
+      expect(
+        await const FlutterSecureStorage().read(
+          key: 'vibic.refresh.$internalV2Url',
+        ),
+        isNull,
+      );
+      expect(await fresh().restoreSession(), isNull);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
   );
 
   testWidgets('SMS registration opens server chat and sends text', (
@@ -202,13 +311,30 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Доброе утро!'), findsOneWidget);
     expect(
-      tester
-          .widgetList<RecordingGestureButton>(
-            find.byType(RecordingGestureButton),
-          )
-          .map((button) => button.label),
-      ['Записать видеосообщение', 'Записать голосовое сообщение'],
+      find.bySemanticsLabel('Записать голосовое сообщение'),
+      findsOneWidget,
     );
+    expect(find.bySemanticsLabel('Записать видеосообщение'), findsOneWidget);
+    await tester.tap(find.bySemanticsLabel('Записать видеосообщение'));
+    await tester.pumpAndSettle();
+    expect(find.text('Удерживай кнопку для записи'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpAndSettle();
+    expect(find.text('Удерживай кнопку для записи'), findsNothing);
+    await tester.tap(find.byTooltip('Вложение'));
+    await tester.pumpAndSettle();
+    for (final option in [
+      'Фото из галереи',
+      'Снять фото',
+      'Видео из галереи',
+      'Снять видео',
+    ]) {
+      expect(find.text(option), findsOneWidget);
+    }
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(requests.where((r) => r.contains('/media/uploads')), isEmpty);
+
     await tester.enterText(find.byType(TextField), 'Привет!');
     await tester.pump();
     await tester.tap(find.byTooltip('Отправить'));

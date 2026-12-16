@@ -973,10 +973,16 @@ void main() {
       '461:6 $platform loading, offline, retry, server error, empty and compose',
       (tester) async {
         mockPhonePermission();
+        if (platform == TargetPlatform.iOS) {
+          // The default test font wraps the three filters onto a second line.
+          final inter = FontLoader('Inter')
+            ..addFont(rootBundle.load('assets/Inter.ttf'));
+          await tester.runAsync(inter.load);
+        }
         tester.view.devicePixelRatio = 1;
         tester.view.physicalSize = Size(
           platform == TargetPlatform.android ? 320 : 390,
-          720,
+          platform == TargetPlatform.android ? 720 : 844,
         );
         addTearDown(tester.view.resetDevicePixelRatio);
         addTearDown(tester.view.resetPhysicalSize);
@@ -999,17 +1005,27 @@ void main() {
           ),
         );
         expect(find.byType(ChatListSkeleton), findsOneWidget);
+        void checkNoticePosition(ChatNotice kind) {
+          if (platform != TargetPlatform.iOS) return;
+          final title = tester.getTopLeft(find.text(kind.title));
+          final action = tester.getBottomRight(find.byType(FilledButton));
+          expect((title.dy + action.dy) / 2, closeTo(409.5, 1));
+        }
+
         first.complete();
         await tester.pumpAndSettle();
         expect(find.text('Нет подключения'), findsOneWidget);
+        checkNoticePosition(ChatNotice.offline);
         status = 503;
         await tester.tap(find.text('Повторить'));
         await tester.pumpAndSettle();
         expect(find.text('Не удалось загрузить чаты'), findsOneWidget);
+        checkNoticePosition(ChatNotice.error);
         status = 200;
         await tester.tap(find.text('Повторить'));
         await tester.pumpAndSettle();
         expect(find.text('Чатов пока нет'), findsOneWidget);
+        checkNoticePosition(ChatNotice.empty);
         await tester.tap(find.text('Начать чат'));
         await tester.pumpAndSettle();
         expect(find.byType(NewChatScreen), findsOneWidget);

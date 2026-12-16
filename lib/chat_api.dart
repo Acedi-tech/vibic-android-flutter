@@ -889,7 +889,7 @@ class ChatApi {
               'Доступ к файлу изменился. Откройте его ещё раз.',
             );
           }
-          final link = mediaEndpoint(json['url']);
+          final link = mediaEndpoint(json['url'], testStand: api.testStand);
           final raw = json['expires_at'];
           final until = raw is String ? DateTime.tryParse(raw) : null;
           if (link == null || until == null) throw invalid;
@@ -1031,6 +1031,14 @@ PreviewMessage _message(VibicJson json, {int readByOthers = 0}) {
   final attachments = (json['attachments'] as List? ?? const [])
       .whereType<VibicJson>();
   final (kind, mediaType) = switch (json['type']) {
+    'album'
+        when attachments.any(
+              (a) => a['kind'] == 'video' && a['blocked'] != true,
+            ) &&
+            !attachments.any(
+              (a) => a['kind'] == 'image' && a['blocked'] != true,
+            ) =>
+      ('video', MessageType.video),
     'album' => ('image', MessageType.photo),
     'voice' => ('voice', MessageType.voice),
     'video_note' => ('video_note', MessageType.videoNote),

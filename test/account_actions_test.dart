@@ -1,8 +1,10 @@
 import 'dart:convert';
 import 'dart:ui' as ui;
 
+import 'package:flutter/services.dart' show MethodChannel;
 import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:vibic_flutter_preview/account_ui.dart';
+import 'package:vibic_flutter_preview/voice_autoplay.dart';
 import 'package:vibic_flutter_preview/theme.dart';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -67,7 +69,18 @@ VibicApi _client(
 );
 
 void main() {
-  TestWidgetsFlutterBinding.ensureInitialized();
+  final binding = TestWidgetsFlutterBinding.ensureInitialized();
+  const contacts = MethodChannel('flutter_contacts');
+  setUp(
+    () => binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      contacts,
+      (_) async => 'notDetermined',
+    ),
+  );
+  tearDown(
+    () =>
+        binding.defaultBinaryMessenger.setMockMethodCallHandler(contacts, null),
+  );
   setUp(() => FlutterSecureStorage.setMockInitialValues({_key: 'old'}));
   final fails = throwsA(isA<VibicProblem>());
   test('preferences require complete data and server confirmation of a single field', () async {
@@ -214,6 +227,24 @@ void main() {
   }
 
   testWidgets(
+    'voice autoplay defaults on and can be turned off across restarts',
+    (t) async {
+      VibicApi client() =>
+          _client((_) => throw StateError('unexpected request'));
+      await open(t, client());
+      expect(await VoiceAutoplay.read(), isTrue);
+      await tap(t, find.text('Автопереход'));
+      expect(await VoiceAutoplay.read(), isFalse);
+      await t.pumpWidget(const SizedBox.shrink());
+      await t.pumpAndSettle();
+      await open(t, client());
+      expect(await VoiceAutoplay.read(), isFalse);
+      await tap(t, find.text('Автопереход'));
+      expect(await VoiceAutoplay.read(), isTrue);
+    },
+  );
+
+  testWidgets(
     'theme page stays open, moves the check and persists the latest selection across restart',
     (t) async {
       VibicApi client() =>
@@ -235,6 +266,19 @@ void main() {
       }
 
       selected('Тёмная', Brightness.dark);
+      addTearDown(t.platformDispatcher.clearPlatformBrightnessTestValue);
+      t.platformDispatcher.platformBrightnessTestValue = Brightness.light;
+      await tap(t, find.text('Как в системе'));
+      selected('Как в системе', Brightness.light);
+      t.platformDispatcher.platformBrightnessTestValue = Brightness.dark;
+      await t.pumpAndSettle();
+      selected('Как в системе', Brightness.dark);
+      await t.pumpWidget(const SizedBox.shrink());
+      await t.pump();
+      await open(t, client());
+      expect(find.text('Как в системе'), findsOneWidget);
+      await tap(t, find.text('Тема оформления'));
+      selected('Как в системе', Brightness.dark);
       await tap(t, find.text('Светлая'));
       selected('Светлая', Brightness.light);
       await tap(t, find.text('Тёмная'));
@@ -458,20 +502,21 @@ void main() {
     );
 
     testWidgets(
-      'help and rating stay on the profile in ${brightness.name} mode',
+      'server help has working answers and omits local ratings in ${brightness.name} mode',
       (t) async {
         await _storage.write(key: 'vibic.appearance', value: brightness.name);
         await open(t, _client((r) => throw StateError('Unexpected request')));
-        for (final title in ['Помощь', 'Оценить Vibic']) {
-          final row = find.text(title);
-          expect(Theme.of(t.element(row)).brightness, brightness);
-          await tap(t, row);
-          expect(find.text('Раздел готовится'), findsOneWidget);
-          expect(find.byTooltip('Редактировать профиль'), findsOneWidget);
-          await t.pump(const Duration(seconds: 5));
-          await t.pumpAndSettle();
-          expect(find.text('Раздел готовится'), findsNothing);
-        }
+        final help = find.text('Помощь');
+        expect(Theme.of(t.element(help)).brightness, brightness);
+        expect(find.text('Оценить Vibic'), findsNothing);
+        await tap(t, help);
+        expect(find.byType(BottomSheet), findsNothing);
+        await tap(t, find.text('Как найти человека?'));
+        expect(find.textContaining('введите имя пользователя'), findsOneWidget);
+        expect(find.textContaining('123456'), findsNothing);
+        expect(find.text('Раздел готовится'), findsNothing);
+        await tap(t, find.byTooltip('Назад'));
+        expect(find.byTooltip('Редактировать профиль'), findsOneWidget);
       },
     );
   }

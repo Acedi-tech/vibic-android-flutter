@@ -1,26 +1,35 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:io';
 import 'dart:math' as math;
+
+import 'package:flutter/services.dart';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:uuid/uuid.dart';
 
 import 'chat_api.dart';
 import 'chat_photo.dart';
+import 'chat_attachment.dart';
 import 'chat_playback.dart';
 import 'chat_read_cursor.dart';
 import 'chat_realtime.dart';
 import 'chat_recording.dart';
 import 'chat_upload.dart';
+import 'composer_actions.dart';
 import 'contact_profile.dart';
 import 'demo_chats.dart';
+import 'demo_space.dart';
 import 'history_cache.dart';
 import 'keyboard_target.dart';
 import 'photo_viewer.dart';
+import 'prototype_tools.dart';
+import 'room_info.dart';
 import 'theme.dart';
 import 'vibic_api.dart';
+import 'voice_autoplay.dart';
 
-enum _MessageAction { forward, togglePin }
+enum _MessageAction { forward, togglePin, copy, edit, delete, reply, report }
 
 class ConversationScreen extends StatefulWidget {
   const ConversationScreen({
@@ -31,6 +40,8 @@ class ConversationScreen extends StatefulWidget {
     required this.pinnedIndices,
     this.api,
     this.contactPreferences,
+    this.space,
+    this.onOpenLocal,
     super.key,
   });
 
@@ -42,6 +53,8 @@ class ConversationScreen extends StatefulWidget {
   // Preview histories are append-only for the duration of a session.
   final List<int> pinnedIndices;
   final PreviewContactPreferences? contactPreferences;
+  final DemoSpace? space;
+  final ValueChanged<PreviewChat>? onOpenLocal;
 
   @override
   State<ConversationScreen> createState() => _ConversationScreenState();
@@ -49,7 +62,22 @@ class ConversationScreen extends StatefulWidget {
 
 class _ConversationScreenState extends State<ConversationScreen> {
   int _shownPin = 0;
-  final _draft = TextEditingController();
+  late final _draft = TextEditingController(
+    text: widget.space?.drafts[widget.chat],
+  );
+  final _inputFocus = FocusNode();
+  PreviewMessage? _reply, _editing;
+  String _savedText = '';
+  bool get _blocked =>
+      widget.space?.blocked.containsKey(widget.chat.peerId) == true;
+  bool get _reader =>
+      demoChannels.contains(widget.chat) ||
+      (widget.api != null &&
+          widget.chat.isChannel &&
+          !widget.chat.isGuest &&
+          !_canSend);
+  PreviewChat get _view =>
+      widget.space?.rooms[widget.chat]?.view ?? widget.chat;
   final _scroll = ScrollController();
   final _viewportKey = GlobalKey();
   final _unreadAnchor = GlobalKey();
@@ -61,6 +89,8 @@ class _ConversationScreenState extends State<ConversationScreen> {
   bool _measuring = false;
   bool _leaving = false;
   int _accessRevision = 0;
+  // A normal list refresh must not invalidate an in-flight upload.
+  int _sendPermissionRevision = 0;
   double _composerInset = 0;
   late int _readByOthers = widget.chat.readByOthers;
   final _messageKeys = <Object, GlobalKey>{};
@@ -91,20 +121,50 @@ class _ConversationScreenState extends State<ConversationScreen> {
   late final _contactPreferences =
       widget.contactPreferences ?? PreviewContactPreferences();
   ChatUpload? _upload;
-  late final _recorder = ChatRecorder(onSend: _recorded, onError: _showError);
+  late final _recorder = ChatRecorder(
+    onSend: _recorded,
+    onError: _showError,
+    simulateCamera:
+        widget.space != null && const bool.fromEnvironment('VIBIC_SIMULATOR'),
+  );
+  bool _chatVisible = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final visible = ModalRoute.isCurrentOf(context) == true;
+    if (_chatVisible && !visible) unawaited(_playback.pause());
+    _chatVisible = visible;
+  }
+
+  PreviewMessage? _nextVoice(PreviewMessage current) {
+    if (!mounted ||
+        _leaving ||
+        !_chatVisible ||
+        _blocked ||
+        _recorder.type != null ||
+        _recorder.busy ||
+        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed)
+      return null;
+    return VoiceAutoplay.next(_messages, current);
+  }
+
   late final _playback = ChatPlayback(
+    nextVoice: _nextVoice,
     onError: () => _showError('Не удалось воспроизвести сообщение.'),
     loadMedia: widget.api?.mediaUrl,
   );
   late final AppLifecycleListener _lifecycle;
-  late final List<PreviewMessage> _messages = [
-    if (widget.api == null &&
-        widget.chat.messages.isEmpty &&
-        widget.chat.preview.isNotEmpty)
-      PreviewMessage(widget.chat.preview, widget.chat.time),
-    ...widget.chat.messages,
-    ...widget.sent,
-  ];
+  late final List<PreviewMessage> _messages =
+      widget.space?.history(widget.chat) ??
+      [
+        if (widget.api == null &&
+            widget.chat.messages.isEmpty &&
+            widget.chat.preview.isNotEmpty)
+          PreviewMessage(widget.chat.preview, widget.chat.time),
+        ...widget.chat.messages,
+        ...widget.sent,
+      ];
 
   @override
   void initState() {
@@ -116,6 +176,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
       });
     }
     _lifecycle = AppLifecycleListener(
+      onInactive: () => unawaited(_playback.pause()),
       onResume: () {
         _reads?.retry();
         _scheduleMeasure();
@@ -206,18 +267,23 @@ class _ConversationScreenState extends State<ConversationScreen> {
     });
   }
 
-  Future<void> _loadHistory({bool older = false, bool newer = false}) async {
+  Future<void> _loadHistory({
+    bool older = false,
+    bool newer = false,
+    PreviewMessage? target,
+  }) async {
     if (_loadingHistory || _sending || _syncing || _leaving) return;
     final before = older ? _messages.firstOrNull?.serverSeq : null;
     final after = newer ? _messages.lastOrNull?.serverSeq : null;
     final around =
-        !older &&
-            !newer &&
-            !_historyReady &&
-            widget.chat.unread > 0 &&
-            _reads != null
-        ? _reads!.confirmed + 1
-        : null;
+        target?.serverSeq ??
+        (!older &&
+                !newer &&
+                !_historyReady &&
+                widget.chat.unread > 0 &&
+                _reads != null
+            ? _reads!.confirmed + 1
+            : null);
     setState(() {
       _loadingHistory = true;
       _historyError = null;
@@ -231,12 +297,20 @@ class _ConversationScreenState extends State<ConversationScreen> {
         readByOthers: _readByOthers,
       );
       if (!mounted || _leaving) return;
+      if (target != null &&
+          !page.messages.any(
+            (m) => m.serverId == target.serverId && _isVisible(m),
+          )) {
+        _showError('Сообщение больше недоступно.');
+        return;
+      }
       setState(() {
         _historyReady = true;
         if (!newer) _hasOlder = page.hasOlder;
         if (!older) {
           _hasNewer = page.hasNewer;
-          _fillNextPage = _hasNewer && page.messages.isNotEmpty;
+          _fillNextPage =
+              target == null && _hasNewer && page.messages.isNotEmpty;
         }
         final visible = page.messages.where(_isVisible).toList();
         if (older) {
@@ -428,6 +502,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
     if (_canSend == allowed) return;
     if (!allowed) {
       _upload?.cancel();
+      _sendPermissionRevision++;
       FocusScope.of(context).unfocus();
       unawaited(_recorder.finish(send: false));
     }
@@ -756,33 +831,345 @@ class _ConversationScreenState extends State<ConversationScreen> {
     final message = _messages[index];
     if (widget.api != null && !message.canForward) return;
     final pinned = widget.pinnedIndices.contains(index);
-    final action = await showModalBottomSheet<_MessageAction>(
+    final local = widget.space;
+    final anchor =
+        _messageKeys[message.serverId ?? index]?.currentContext
+                ?.findRenderObject()
+            as RenderBox?;
+    final point =
+        anchor?.localToGlobal(Offset(0, anchor.size.height)) ?? Offset.zero;
+    final size = MediaQuery.sizeOf(context);
+    final x = message.outgoing ? size.width - 24 : 24.0;
+    final action = await showMenu<_MessageAction>(
       context: context,
-      builder: (context) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              leading: const Icon(Icons.forward),
-              title: const Text('Переслать'),
-              onTap: () => Navigator.pop(context, _MessageAction.forward),
+      position: RelativeRect.fromLTRB(
+        x,
+        point.dy,
+        size.width - x,
+        size.height - point.dy,
+      ),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+      color: VibicPalette.of(context)[VibicColor.chatMenu],
+      items: [
+        for (final option in [
+          if (local != null && _canSend && !_blocked)
+            (_MessageAction.reply, 'Ответить', Icons.reply),
+          (_MessageAction.forward, 'Переслать', Icons.forward),
+          if (message.type == MessageType.text)
+            (_MessageAction.copy, 'Скопировать текст', Icons.copy_outlined),
+          if (widget.api == null)
+            (
+              _MessageAction.togglePin,
+              pinned ? 'Открепить' : 'Закрепить',
+              Icons.push_pin_outlined,
             ),
-            if (widget.api == null)
-              ListTile(
-                leading: const AssetIcon('pin', 20),
-                title: Text(pinned ? 'Открепить' : 'Закрепить'),
-                onTap: () => Navigator.pop(context, _MessageAction.togglePin),
+          if (local != null &&
+              message.outgoing &&
+              message.type == MessageType.text &&
+              message.invite == null &&
+              message.forwardedFrom == null &&
+              !_blocked)
+            (_MessageAction.edit, 'Редактировать', Icons.edit_outlined),
+          if (local != null && message.outgoing)
+            (_MessageAction.delete, 'Удалить у всех', Icons.delete_outline),
+          if (local != null && !message.outgoing)
+            (_MessageAction.report, 'Пожаловаться', Icons.flag_outlined),
+        ])
+          PopupMenuItem(
+            value: option.$1,
+            child: Row(
+              children: [
+                Icon(
+                  option.$3,
+                  size: 20,
+                  color: option.$1 == _MessageAction.delete
+                      ? VibicPalette.of(context)[VibicColor.error]
+                      : null,
+                ),
+                const SizedBox(width: 12),
+                Flexible(child: Text(option.$2)),
+              ],
+            ),
+          ),
+      ],
+    );
+    if (!mounted || action == null || !_messages.contains(message)) return;
+    switch (action) {
+      case _MessageAction.forward:
+        _forwardCurrent(message);
+      case _MessageAction.togglePin:
+        _togglePin(index);
+      case _MessageAction.copy:
+        await Clipboard.setData(
+          ClipboardData(text: message.invite ?? message.content),
+        );
+        if (mounted) notice(context, 'Текст скопирован');
+      case _MessageAction.edit:
+      case _MessageAction.reply:
+        setState(() {
+          _cancelCompose();
+          if (action == _MessageAction.edit) {
+            _savedText = _draft.text;
+            _editing = message;
+            _draft.text = message.content;
+          } else {
+            _reply = message;
+          }
+        });
+        _inputFocus.requestFocus();
+      case _MessageAction.delete:
+      case _MessageAction.report:
+        final deleting = action == _MessageAction.delete;
+        final ok = await showDialog<bool>(
+          context: context,
+          builder: (c) => AlertDialog(
+            title: Text(
+              deleting
+                  ? 'Удалить сообщение у всех?'
+                  : 'Пожаловаться на сообщение?',
+            ),
+            content: Text(
+              deleting
+                  ? 'Сообщение исчезнет из этого демочата.'
+                  : 'В демо жалоба сохранится локально до выхода.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(c),
+                child: const Text('Отмена'),
               ),
-          ],
+              TextButton(
+                onPressed: () => Navigator.pop(c, true),
+                child: Text(deleting ? 'Удалить' : 'Пожаловаться'),
+              ),
+            ],
+          ),
+        );
+        if (!mounted || ok != true) return;
+        if (!deleting) {
+          local!.reports.add(message);
+          notice(context, 'Жалоба сохранена в демо');
+          return;
+        }
+        if (_playback.active == message) unawaited(_playback.pause());
+        setState(() {
+          if (message == _editing || message == _reply) _cancelCompose();
+          _messages.removeAt(index);
+          _messageKeys.clear();
+          final pins = widget.pinnedIndices..remove(index);
+          for (var i = 0; i < pins.length; i++) {
+            if (pins[i] > index) pins[i]--;
+          }
+          _shownPin = 0;
+        });
+    }
+  }
+
+  void _cancelCompose() {
+    if (_editing != null) _draft.text = _savedText;
+    _editing = null;
+    _reply = null;
+  }
+
+  Future<void> _attach() async {
+    FocusScope.of(context).unfocus();
+    final pending = await pickAttachment(context);
+    if (!mounted || pending == null || _blocked) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: Text(
+          pending.type == MessageType.photo
+              ? 'Отправить фото?'
+              : 'Отправить видео?',
         ),
+        content: pending.type == MessageType.photo
+            ? Image.file(File(pending.mediaPath!), fit: BoxFit.contain)
+            : Text('Длительность · ${pending.content}'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(c),
+            child: const Text('Отмена'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(c, true),
+            child: const Text('Отправить'),
+          ),
+        ],
       ),
     );
-    if (!mounted || action == null) return;
-    if (action == _MessageAction.forward) {
-      _forwardCurrent(message);
-    } else {
-      _togglePin(index);
+    if (mounted && ok == true) _deliverAttachment(pending);
+  }
+
+  void _deliverAttachment(PreviewMessage source) {
+    if (!mounted || _leaving || _blocked || !_canSend) return;
+    final server = widget.api;
+    if (server == null) {
+      _append(source);
+      return;
     }
+    unawaited(
+      _uploadAttachment(ChatAttachment(server, widget.chat.serverId!, source)),
+    );
+  }
+
+  Future<void> _uploadAttachment(ChatAttachment attachment) async {
+    if (!mounted || _leaving || !_canSend || _sending) return;
+    setState(() => _sending = true);
+    final revision = _sendPermissionRevision;
+    try {
+      final message = await attachment.send(
+        onPoster: _playback.rememberPoster,
+        allowed: () =>
+            mounted &&
+            !_leaving &&
+            _canSend &&
+            revision == _sendPermissionRevision,
+      );
+      if (mounted && !_leaving) _acceptMessage(message);
+    } catch (error) {
+      if (!mounted || _leaving || !_canSend) return;
+      if (error is VibicProblem &&
+          (error.code == 'blocked_by_me' || error.code == 'blocked_by_peer')) {
+        _setCanSend(false);
+        _showError(error.message);
+        return;
+      }
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(
+              error is VibicProblem
+                  ? error.message
+                  : 'Не удалось отправить вложение.',
+            ),
+            action: SnackBarAction(
+              label: 'Повторить',
+              onPressed: () {
+                if (mounted && ModalRoute.isCurrentOf(context) == true)
+                  unawaited(_uploadAttachment(attachment));
+              },
+            ),
+          ),
+        );
+    } finally {
+      if (mounted) setState(() => _sending = false);
+    }
+  }
+
+  Future<PreviewMessage?> _searchMessages(BuildContext origin) async {
+    final messages = [..._messages];
+    final api = widget.api;
+    final session = api?.api.activeSession;
+    var older = _hasOlder, newer = _hasNewer;
+    var oldest = messages.firstOrNull?.serverSeq;
+    var latest = messages.lastOrNull?.serverSeq;
+    bool closed = false;
+    Future<bool>? pending;
+    Future<bool> fetch() async {
+      if (closed ||
+          !mounted ||
+          _leaving ||
+          (!newer && !older) ||
+          session != api?.api.activeSession)
+        return false;
+      final forward = newer;
+      final page = await api!.history(
+        widget.chat.serverId!,
+        before: forward ? null : oldest,
+        after: forward ? latest : null,
+        readByOthers: _readByOthers,
+      );
+      if (closed || !mounted || _leaving || session != api.api.activeSession)
+        return false;
+      final visible = page.messages.where(_isVisible);
+      messages.removeWhere((m) => !_isVisible(m));
+      if (forward) {
+        latest = page.messages.lastOrNull?.serverSeq;
+        newer = latest != null && page.hasNewer;
+        messages.addAll(visible);
+      } else {
+        oldest = page.messages.firstOrNull?.serverSeq;
+        older = oldest != null && oldest! > _clearedSeq + 1 && page.hasOlder;
+        messages.insertAll(0, visible);
+      }
+      return newer || older;
+    }
+
+    try {
+      return await showSearch<PreviewMessage?>(
+        context: origin,
+        delegate: ProfileMessageSearch(
+          messages,
+          loadMore: api == null || (!newer && !older)
+              ? null
+              : () => pending ??= fetch().whenComplete(() => pending = null),
+        ),
+      );
+    } finally {
+      closed = true;
+    }
+  }
+
+  Future<void> _revealSearchResult(PreviewMessage selected) async {
+    int find() => _messages.indexWhere(
+      (m) => selected.serverId == null
+          ? identical(m, selected)
+          : m.serverId == selected.serverId,
+    );
+    if (_leaving || !mounted) return;
+    if (find() < 0 &&
+        widget.api != null &&
+        selected.serverSeq != null &&
+        _isVisible(selected)) {
+      if (_loadingHistory || _syncing || _sending) {
+        _showError('Идёт обновление чата. Повторите поиск.');
+        return;
+      }
+      await _loadHistory(target: selected);
+      if (!mounted || _leaving || find() < 0) return;
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted || _leaving) return;
+      if (_scroll.hasClients) _scroll.jumpTo(0);
+    }
+    if (find() < 0) {
+      _showError('Сообщение больше недоступно.');
+      return;
+    }
+    await _showMessage(find());
+  }
+
+  Future<void> _menu(String action) async {
+    if (action == 'refresh') {
+      await _loadHistory();
+    } else if (action == 'search') {
+      final selected = await _searchMessages(context);
+      if (mounted && selected != null) await _revealSearchResult(selected);
+    } else if (action == 'profile') {
+      _openProfile();
+    } else if (action == 'sound') {
+      _toggleMute();
+    }
+  }
+
+  bool _changingMute = false;
+  Future<void> _toggleMute() async {
+    if (_changingMute) return;
+    final muted = !_muted;
+    final server = widget.api;
+    if (server != null) {
+      _changingMute = true;
+      try {
+        await server.setMuted(widget.chat.serverId!, muted);
+      } on VibicProblem catch (problem) {
+        _showError(problem.message);
+        return;
+      } finally {
+        _changingMute = false;
+      }
+    }
+    if (mounted) setState(() => _contactPreferences.muted = _muted = muted);
   }
 
   void _forwardCurrent(PreviewMessage original) {
@@ -805,7 +1192,29 @@ class _ConversationScreenState extends State<ConversationScreen> {
     final now = TimeOfDay.now();
     final hours = now.hour.toString().padLeft(2, '0');
     final minutes = now.minute.toString().padLeft(2, '0');
-    final message = PreviewMessage(text, '$hours:$minutes', outgoing: true);
+    if (_editing case final old?) {
+      final index = _messages.indexOf(old);
+      if (index >= 0)
+        setState(() {
+          _messages[index] = PreviewMessage(
+            text,
+            old.time,
+            outgoing: true,
+            read: old.read,
+            reply: old.reply,
+            edited: true,
+          );
+          _cancelCompose();
+        });
+      return;
+    }
+    final message = PreviewMessage(
+      text,
+      '$hours:$minutes',
+      outgoing: true,
+      reply: _reply?.preview,
+    );
+    _reply = null;
     _append(message);
     _draft.clear();
   }
@@ -828,7 +1237,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
         {'type': 'text', 'content': text},
       );
       if (!mounted || _leaving) return;
-      _acceptSent(message);
+      _acceptMessage(message);
       _draft.clear();
       _pendingText = null;
       _pendingId = null;
@@ -837,21 +1246,6 @@ class _ConversationScreenState extends State<ConversationScreen> {
       _sendError(error);
     } finally {
       if (mounted) setState(() => _sending = false);
-    }
-  }
-
-  void _acceptSent(PreviewMessage message) {
-    if (_isVisible(message) &&
-        !_messages.any((previous) => previous.serverId == message.serverId)) {
-      if (_hasNewer) {
-        _laterChanges[message.serverId!] = ChatMessageChange(
-          message.serverId!,
-          message.serverEventSeq ?? 0,
-          message,
-        );
-      } else {
-        _append(message);
-      }
     }
   }
 
@@ -881,12 +1275,31 @@ class _ConversationScreenState extends State<ConversationScreen> {
     if (mounted) setState(() => _sending = true);
     try {
       final message = await upload.sendRecording(recording);
-      if (mounted && !_leaving) _acceptSent(message);
+      if (mounted && !_leaving) _acceptMessage(message);
     } on VibicProblem catch (error) {
       if (mounted && !_leaving && error.code != 'upload_cancelled')
         _sendError(error);
     } finally {
       if (mounted) setState(() => _sending = false);
+    }
+  }
+
+  void _acceptMessage(PreviewMessage message) {
+    if (!_isVisible(message) ||
+        _messages.any((previous) => previous.serverId == message.serverId))
+      return;
+    if (_hasNewer) {
+      _laterChanges.putIfAbsent(
+        message.serverId!,
+        () => ChatMessageChange(
+          message.serverId!,
+          message.serverEventSeq ?? 0,
+          message,
+        ),
+      );
+    } else {
+      _append(message);
+      _scheduleSave();
     }
   }
 
@@ -915,25 +1328,53 @@ class _ConversationScreenState extends State<ConversationScreen> {
         _loadingHistory)
       return;
     if (widget.api case final server?) {
-      _upload = ChatUpload(server, widget.chat.serverId!);
+      _upload = ChatUpload(
+        server,
+        widget.chat.serverId!,
+        onPoster: _playback.rememberPoster,
+      );
     }
     FocusScope.of(context).unfocus();
     unawaited(_playback.pause());
     unawaited(_recorder.start(type, handsFree: handsFree));
   }
 
-  void _openProfile() {
+  void _openProfile() async {
+    if (widget.chat.type == ChatType.community && widget.space != null) {
+      FocusScope.of(context).unfocus();
+      await _playback.pause();
+      if (!mounted) return;
+      final leave = await Navigator.of(context).push<bool>(
+        MaterialPageRoute(
+          builder: (_) => RoomInfo(
+            chat: widget.chat,
+            space: widget.space!,
+            muted: _muted,
+            onToggle: _toggleMute,
+          ),
+        ),
+      );
+      if (!mounted) return;
+      if (leave == true) {
+        Navigator.pop(context);
+      } else {
+        setState(() {});
+      }
+      return;
+    }
     FocusScope.of(context).unfocus();
     unawaited(_playback.pause());
     final history = List<PreviewMessage>.unmodifiable(_messages);
-    Navigator.of(context).push(
-      MaterialPageRoute<void>(
+    final selected = await Navigator.of(context).push<PreviewMessage>(
+      MaterialPageRoute<PreviewMessage>(
         builder: (_) => ValueListenableBuilder<bool>(
           valueListenable: _online,
           builder: (_, online, _) => ContactProfileScreen(
             online: online,
             chat: widget.chat,
             messages: history,
+            space: widget.space,
+            onOpenLocal: widget.onOpenLocal,
             contactAdded: _contactPreferences.added,
             muted: _muted,
             loadMedia: widget.api?.mediaUrl,
@@ -946,30 +1387,29 @@ class _ConversationScreenState extends State<ConversationScreen> {
               _muted = value;
               _contactPreferences.muted = value;
             },
-            onFindMessage: (index) {
-              final selected = history[index];
-              WidgetsBinding.instance.addPostFrameCallback((_) {
-                final currentIndex = _messages.indexWhere(
-                  (message) => selected.serverId == null
-                      ? identical(message, selected)
-                      : message.serverId == selected.serverId,
-                );
-                unawaited(_showMessage(currentIndex));
-              });
-            },
+            onSearch: _searchMessages,
           ),
         ),
       ),
     );
+    if (mounted) setState(() {});
+    if (mounted && selected != null) await _revealSearchResult(selected);
   }
 
   Future<void> _openPhoto(PreviewMessage message) async {
     FocusScope.of(context).unfocus();
     unawaited(_playback.pause());
     final forward = await Navigator.of(context).push<bool>(
-      MaterialPageRoute(
-        builder: (_) => PhotoViewer(
-          asset: message.mediaId == null
+      PageRouteBuilder<bool>(
+        opaque: false,
+        transitionDuration: const Duration(milliseconds: 235),
+        reverseTransitionDuration: const Duration(milliseconds: 190),
+        transitionsBuilder: (context, animation, secondary, child) =>
+            FadeTransition(opacity: animation, child: child),
+        pageBuilder: (_, _, _) => PhotoViewer(
+          heroTag: message,
+          localPath: message.mediaPath,
+          asset: message.mediaId == null && message.mediaPath == null
               ? 'assets/${message.fullImage ?? message.content}'
               : null,
           mediaId: message.mediaId,
@@ -989,9 +1429,14 @@ class _ConversationScreenState extends State<ConversationScreen> {
 
   Future<void> _showMessage(int index) async {
     if (index < 0 || index >= _messages.length) return;
-    while (mounted && _scroll.hasClients) {
-      final anchor =
-          _messageKeys[_messages[index].serverId ?? index]?.currentContext;
+    final selected = _messages[index];
+    final id = selected.serverId;
+    while (mounted && !_leaving && _scroll.hasClients) {
+      if (id != null) {
+        index = _messages.indexWhere((message) => message.serverId == id);
+      }
+      if (index < 0 || index >= _messages.length) return;
+      final anchor = _messageKeys[id ?? index]?.currentContext;
       if (anchor != null) {
         await Scrollable.ensureVisible(
           anchor,
@@ -1010,7 +1455,8 @@ class _ConversationScreenState extends State<ConversationScreen> {
       );
       if (position.viewportDimension <= 0) return;
       final step = position.viewportDimension * .8;
-      final next = (current + (isOlder ? step : -step)).clamp(
+      final towardsEnd = _openingSeq == null ? isOlder : !isOlder;
+      final next = (current + (towardsEnd ? step : -step)).clamp(
         position.minScrollExtent,
         position.maxScrollExtent,
       );
@@ -1030,6 +1476,10 @@ class _ConversationScreenState extends State<ConversationScreen> {
     _recorder.dispose();
     _playback.dispose();
     _online.dispose();
+    widget.space?.drafts[widget.chat] = _editing == null
+        ? _draft.text
+        : _savedText;
+    _inputFocus.dispose();
     _draft.dispose();
     _scroll.dispose();
     super.dispose();
@@ -1045,7 +1495,8 @@ class _ConversationScreenState extends State<ConversationScreen> {
     ModalRoute.isCurrentOf(context);
     final colors = VibicPalette.of(context);
     final server = widget.api;
-    final canSend = _canSend;
+    final canSend = _canSend && !_blocked;
+    final hasAction = _reply != null || _editing != null;
     final keyboardInset = MediaQuery.viewInsetsOf(context).bottom;
     final keyboardTarget = KeyboardTarget.maybeOf(context);
     final closedBottom =
@@ -1059,6 +1510,12 @@ class _ConversationScreenState extends State<ConversationScreen> {
           ? const SizedBox.shrink()
           : _Composer(
               controller: _draft,
+              focus: _inputFocus,
+              onAttach:
+                  (widget.space != null || server != null) && _editing == null
+                  ? _attach
+                  : null,
+              onEmoji: () => addEmoji(context, _draft),
               onTyping: (text) {
                 if (_leaving ||
                     !canSend ||
@@ -1074,7 +1531,8 @@ class _ConversationScreenState extends State<ConversationScreen> {
               onSend: _send,
               onStartRecording: _startRecording,
               recorder: _recorder,
-              sending: _sending || _loadingHistory,
+              textOnly: _editing != null,
+              sending: _sending || (_loadingHistory && _recorder.type == null),
             ),
     );
     final recording = _recorder.type != null;
@@ -1082,17 +1540,47 @@ class _ConversationScreenState extends State<ConversationScreen> {
 
     Widget layout(double inset, Widget composer) {
       final composerBottom = math.max(clearance, closedBottom - inset);
+      final composerInset = canSend
+          ? composerBottom + composerHeight + (hasAction ? 50 : 0)
+          : clearance;
+      final hint = _recorder.hint;
       return Padding(
         padding: EdgeInsets.only(bottom: inset),
         child: Stack(
           fit: StackFit.expand,
           children: [
-            IgnorePointer(
-              ignoring: recording,
-              child: _history(
-                colors,
-                canSend ? composerBottom + composerHeight : clearance,
-              ),
+            Column(
+              children: [
+                Expanded(
+                  child: IgnorePointer(
+                    ignoring: recording,
+                    child: _history(colors, composerInset),
+                  ),
+                ),
+                // Reserve the hint's actual height for the last bubble, then
+                // paint it above the floating composer without moving the input.
+                if (canSend)
+                  IgnorePointer(
+                    child: Transform.translate(
+                      offset: Offset(0, -composerInset - 10),
+                      child: AnimatedSize(
+                        alignment: Alignment.bottomCenter,
+                        duration: MediaQuery.disableAnimationsOf(context)
+                            ? Duration.zero
+                            : const Duration(milliseconds: 160),
+                        curve: Curves.easeOutCubic,
+                        child: hint == null || recording
+                            ? const SizedBox.shrink()
+                            : Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 16,
+                                ),
+                                child: _RecordingHint(hint),
+                              ),
+                      ),
+                    ),
+                  ),
+              ],
             ),
             Positioned(
               left: 12,
@@ -1107,7 +1595,39 @@ class _ConversationScreenState extends State<ConversationScreen> {
                 ),
               ),
             ),
-            if (recording)
+            if (hasAction && canSend && !recording)
+              Positioned(
+                left: 16,
+                right: 16,
+                bottom: composerBottom + composerHeight + 2,
+                child: Material(
+                  color: colors[VibicColor.surface],
+                  borderRadius: BorderRadius.circular(18),
+                  child: Row(
+                    children: [
+                      const SizedBox(width: 12),
+                      Icon(
+                        _editing == null ? Icons.reply : Icons.edit_outlined,
+                        color: colors[VibicColor.accent],
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          (_editing ?? _reply)!.preview,
+                          overflow: TextOverflow.ellipsis,
+                          maxLines: 1,
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Отменить',
+                        onPressed: () => setState(_cancelCompose),
+                        icon: const Icon(Icons.close),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            if (recording && !_recorder.video)
               Positioned.fill(
                 child: ChatRecordingOverlay(
                   recorder: _recorder,
@@ -1126,91 +1646,139 @@ class _ConversationScreenState extends State<ConversationScreen> {
           if (_saveTimer != null) _persistWindow();
           _leaving = true;
           _upload?.cancel();
+          unawaited(_playback.pause());
           _reads?.close(flush: true);
         }
         if (!didPop && recording) unawaited(_recorder.finish(send: false));
       },
-      child: ScreenFrame(
-        minimum: const EdgeInsets.only(top: 45),
-        insetBottom: false,
-        resizeForKeyboard: false,
-        child: Column(
-          children: [
-            IgnorePointer(
-              ignoring: recording,
-              child: AnimatedOpacity(
-                opacity: recording && _recorder.video ? .16 : 1,
-                duration: MediaQuery.disableAnimationsOf(context)
-                    ? Duration.zero
-                    : const Duration(milliseconds: 160),
-                child: ValueListenableBuilder<bool>(
-                  valueListenable: _online,
-                  builder: (_, online, _) => _ConversationHeader(
-                    widget.chat,
-                    online: online,
-                    onOpenProfile: widget.chat.type == ChatType.personal
-                        ? _openProfile
-                        : null,
-                    onRefresh: server == null ? null : _loadHistory,
-                    refreshing: _loadingHistory || _sending,
-                    loadMedia: server?.mediaUrl,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          ScreenFrame(
+            minimum: const EdgeInsets.only(top: 45),
+            insetBottom: false,
+            resizeForKeyboard: false,
+            child: Column(
+              children: [
+                IgnorePointer(
+                  ignoring: recording,
+                  child: AnimatedOpacity(
+                    opacity: recording && _recorder.video ? .16 : 1,
+                    duration: MediaQuery.disableAnimationsOf(context)
+                        ? Duration.zero
+                        : const Duration(milliseconds: 160),
+                    child: ValueListenableBuilder<bool>(
+                      valueListenable: _online,
+                      builder: (_, online, _) => _ConversationHeader(
+                        _view,
+                        onMenu: widget.space == null && server == null
+                            ? null
+                            : _menu,
+                        muted: _muted,
+                        online: online,
+                        onOpenProfile:
+                            widget.space != null ||
+                                widget.chat.type == ChatType.personal
+                            ? _openProfile
+                            : null,
+                        onRefresh: server == null ? null : _loadHistory,
+                        refreshing: _loadingHistory || _sending,
+                        loadMedia: server?.mediaUrl,
+                      ),
+                    ),
                   ),
                 ),
-              ),
-            ),
-            if (widget.pinnedIndices.isNotEmpty)
-              ListTile(
-                dense: true,
-                tileColor: colors[VibicColor.surface],
-                leading: const AssetIcon('pin', 18),
-                title: Text(
-                  widget.pinnedIndices.length == 1
-                      ? 'Закреплённое сообщение'
-                      : 'Закреплённые · ${_shownPin + 1} из ${widget.pinnedIndices.length}',
-                  style: TextStyle(color: colors[VibicColor.accent]),
-                ),
-                subtitle: Text(
-                  _messages[widget.pinnedIndices[_shownPin]].preview,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                onTap: widget.pinnedIndices.length > 1
-                    ? () => setState(
+                if (widget.pinnedIndices.isNotEmpty)
+                  ListTile(
+                    dense: true,
+                    tileColor: colors[VibicColor.surface],
+                    leading: const AssetIcon('pin', 18),
+                    title: Text(
+                      widget.pinnedIndices.length == 1
+                          ? 'Закреплённое сообщение'
+                          : 'Закреплённые · ${_shownPin + 1} из ${widget.pinnedIndices.length}',
+                      style: TextStyle(color: colors[VibicColor.accent]),
+                    ),
+                    subtitle: Text(
+                      _messages[widget.pinnedIndices[_shownPin]].preview,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    onTap: () {
+                      _showMessage(widget.pinnedIndices[_shownPin]);
+                      setState(
                         () => _shownPin =
                             (_shownPin + 1) % widget.pinnedIndices.length,
-                      )
-                    : null,
-                trailing: IconButton(
-                  tooltip: 'Открепить сообщение',
-                  icon: const Icon(Icons.close, size: 18),
-                  onPressed: () => _togglePin(widget.pinnedIndices[_shownPin]),
+                      );
+                    },
+                    trailing: IconButton(
+                      tooltip: 'Открепить сообщение',
+                      icon: const Icon(Icons.close, size: 18),
+                      onPressed: () =>
+                          _togglePin(widget.pinnedIndices[_shownPin]),
+                    ),
+                  ),
+                Expanded(
+                  child: TweenAnimationBuilder<double>(
+                    tween: Tween(end: keyboardTarget ?? keyboardInset),
+                    duration:
+                        keyboardTarget != null ||
+                            MediaQuery.disableAnimationsOf(context)
+                        ? Duration.zero
+                        : const Duration(milliseconds: 55),
+                    curve: Curves.easeOutCubic,
+                    child: composer,
+                    builder: (context, animatedInset, composer) {
+                      final inset =
+                          keyboardTarget ??
+                          animatedInset
+                              .clamp(
+                                math.max(0.0, keyboardInset - clearance),
+                                keyboardInset + clearance,
+                              )
+                              .toDouble();
+                      return layout(inset, composer!);
+                    },
+                  ),
                 ),
-              ),
-            Expanded(
-              child: TweenAnimationBuilder<double>(
-                tween: Tween(end: keyboardTarget ?? keyboardInset),
-                duration:
-                    keyboardTarget != null ||
-                        MediaQuery.disableAnimationsOf(context)
-                    ? Duration.zero
-                    : const Duration(milliseconds: 55),
-                curve: Curves.easeOutCubic,
-                child: composer,
-                builder: (context, animatedInset, composer) {
-                  final inset =
-                      keyboardTarget ??
-                      animatedInset
-                          .clamp(
-                            math.max(0.0, keyboardInset - clearance),
-                            keyboardInset + clearance,
-                          )
-                          .toDouble();
-                  return layout(inset, composer!);
-                },
+                if (_reader || _blocked)
+                  SafeArea(
+                    top: false,
+                    child: Padding(
+                      padding: const EdgeInsets.all(12),
+                      child: SizedBox(
+                        width: double.infinity,
+                        child: FilledButton.tonal(
+                          onPressed: _blocked
+                              ? () => setState(
+                                  () => widget.space!.blocked.remove(
+                                    widget.chat.peerId,
+                                  ),
+                                )
+                              : _toggleMute,
+                          child: Text(
+                            _blocked
+                                ? 'Разблокировать'
+                                : _muted
+                                ? 'Включить уведомления'
+                                : 'Выключить уведомления',
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          if (recording && _recorder.video)
+            Material(
+              type: MaterialType.transparency,
+              child: ChatRecordingOverlay(
+                recorder: _recorder,
+                composerBottom: closedBottom,
               ),
             ),
-          ],
-        ),
+        ],
       ),
     );
   }
@@ -1245,14 +1813,30 @@ class _ConversationScreenState extends State<ConversationScreen> {
           GlobalKey.new,
         ),
         padding: EdgeInsets.only(bottom: _messageSpacing(index)),
-        child: _MessageBubble(
-          _messages[index],
-          receipt: _receipt(_messages[index]),
-          onActions: () => _actions(index),
-          playback: _playback,
-          onOpenPhoto: () => _openPhoto(_messages[index]),
-          photos: widget.api?.photos,
-        ),
+        child:
+            widget.space != null &&
+                _messages[index].invite != null &&
+                widget.onOpenLocal != null
+            ? InviteCard(
+                space: widget.space!,
+                message: _messages[index],
+                refresh: () => setState(() {}),
+                open: widget.onOpenLocal!,
+              )
+            : demoChannels.contains(widget.chat)
+            ? _ChannelPost(
+                widget.chat.name,
+                _messages[index],
+                () => _actions(index),
+              )
+            : _MessageBubble(
+                _messages[index],
+                receipt: _receipt(_messages[index]),
+                onActions: () => _actions(index),
+                playback: _playback,
+                onOpenPhoto: () => _openPhoto(_messages[index]),
+                photos: widget.api?.photos,
+              ),
       );
       final result = <Widget>[
         if (_messages[index].createdAt case final date?
@@ -1420,14 +2004,34 @@ class _ConversationHeader extends StatelessWidget {
     this.chat, {
     required this.online,
     required this.onOpenProfile,
+    this.onMenu,
+    required this.muted,
     required this.onRefresh,
     required this.refreshing,
     this.loadMedia,
   });
 
   final PreviewChat chat;
+
+  String? get _localSubtitle {
+    if (chat.serverId != null) return null;
+    final rank = demoChannels.indexOf(chat);
+    if (rank >= 0) return subscribers(rank);
+    if (chat.isChannel && chat.username != null) return '@${chat.username}';
+    final members = chat.localMembers;
+    if (members == null) return null;
+    final count = members.length + 1;
+    return switch (count) {
+      1 => '1 участник',
+      2 || 3 || 4 => '$count участника',
+      _ => '$count участников',
+    };
+  }
+
   final bool online;
   final VoidCallback? onOpenProfile;
+  final ValueChanged<String>? onMenu;
+  final bool muted;
   final VoidCallback? onRefresh;
   final bool refreshing;
   final Future<Uri> Function(String)? loadMedia;
@@ -1476,7 +2080,17 @@ class _ConversationHeader extends StatelessWidget {
                             color: colors[VibicColor.text],
                           ),
                         ),
-                        if (online)
+                        if (_localSubtitle case final subtitle?)
+                          Text(
+                            subtitle,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: colors[VibicColor.loginSecondary],
+                              fontSize: 12,
+                            ),
+                          )
+                        else if (online)
                           Text(
                             'в сети',
                             style: TextStyle(
@@ -1493,15 +2107,44 @@ class _ConversationHeader extends StatelessWidget {
           ),
           PopupMenuButton<String>(
             tooltip: 'Меню чата',
-            enabled: onRefresh != null && !refreshing,
+            enabled: onMenu != null || (onRefresh != null && !refreshing),
             padding: EdgeInsets.zero,
-            onSelected: (_) => onRefresh?.call(),
-            itemBuilder: (_) => const [
-              PopupMenuItem(
-                value: 'refresh',
-                child: Text('Обновить переписку'),
-              ),
-            ],
+            onSelected: onMenu ?? (_) => onRefresh?.call(),
+            itemBuilder: (_) => onMenu == null
+                ? const [
+                    PopupMenuItem(
+                      value: 'refresh',
+                      child: Text('Обновить переписку'),
+                    ),
+                  ]
+                : [
+                    if (onOpenProfile != null)
+                      PopupMenuItem(
+                        value: 'profile',
+                        child: Text(
+                          chat.isChannel
+                              ? 'Информация о вайбе'
+                              : chat.type == ChatType.community
+                              ? 'Информация о сообществе'
+                              : 'Профиль',
+                        ),
+                      ),
+                    if (onRefresh != null)
+                      PopupMenuItem(
+                        value: 'refresh',
+                        enabled: !refreshing,
+                        child: const Text('Обновить переписку'),
+                      ),
+                    const PopupMenuItem(
+                      value: 'search',
+                      child: Text('Поиск в переписке'),
+                    ),
+                    if (!chat.isGuest)
+                      PopupMenuItem(
+                        value: 'sound',
+                        child: Text(muted ? 'Включить звук' : 'Выключить звук'),
+                      ),
+                  ],
             child: Container(
               width: 40,
               height: 40,
@@ -1533,13 +2176,71 @@ class _ConversationHeader extends StatelessWidget {
   }
 }
 
+class _RecordingHint extends StatelessWidget {
+  const _RecordingHint(this.text);
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = VibicPalette.of(context);
+    return Semantics(
+      liveRegion: true,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: colors[VibicColor.composer],
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(
+            color: colors[VibicColor.accent].withValues(alpha: .22),
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: colors[VibicColor.navigationShadow],
+              blurRadius: 8,
+              offset: const Offset(0, 3),
+            ),
+          ],
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.graphic_eq_rounded,
+                size: 18,
+                color: colors[VibicColor.accent],
+              ),
+              const SizedBox(width: 7),
+              Flexible(
+                child: Text(
+                  text,
+                  style: TextStyle(
+                    color: colors[VibicColor.text],
+                    fontSize: 13,
+                    height: 1.3,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _Composer extends StatelessWidget {
   const _Composer({
     required this.controller,
     required this.onSend,
     required this.onTyping,
     required this.onStartRecording,
+    required this.focus,
+    this.onAttach,
+    this.onEmoji,
     required this.recorder,
+    required this.textOnly,
     required this.sending,
   });
   static const fontSize = 16.0;
@@ -1549,6 +2250,9 @@ class _Composer extends StatelessWidget {
   final VoidCallback onSend;
   final void Function(MessageType, {required bool handsFree}) onStartRecording;
   final ChatRecorder recorder;
+  final FocusNode focus;
+  final VoidCallback? onAttach, onEmoji;
+  final bool textOnly;
   final bool sending;
 
   @override
@@ -1563,30 +2267,35 @@ class _Composer extends StatelessWidget {
         padding: const EdgeInsets.fromLTRB(7, 2, 9, 2),
         child: Row(
           children: [
-            DecoratedBox(
-              decoration: BoxDecoration(
-                color: colors[VibicColor.attachmentButton],
-                shape: BoxShape.circle,
+            if (!textOnly && !sending)
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  color: colors[VibicColor.attachmentButton],
+                  shape: BoxShape.circle,
+                ),
+                child: _PreviewIcon(
+                  onTap: onAttach,
+                  label: 'Вложение',
+                  size: 36,
+                  icon: AssetIcon('attach', 20),
+                ),
               ),
-              child: const _PreviewIcon(
-                label: 'Вложение',
-                size: 36,
-                icon: AssetIcon('attach', 20),
-              ),
-            ),
             const SizedBox(width: 10),
             Expanded(
               child: TextField(
                 controller: controller,
+                focusNode: focus,
                 readOnly: sending,
                 onChanged: onTyping,
                 textInputAction: TextInputAction.send,
                 onEditingComplete: sending ? null : onSend,
+                textAlignVertical: TextAlignVertical.center,
                 style: const TextStyle(fontSize: fontSize, height: 1.25),
                 decoration: InputDecoration(
                   hintText: 'Сообщение',
                   hintStyle: TextStyle(color: colors[VibicColor.emojiIcon]),
-                  isCollapsed: true,
+                  isDense: true,
+                  contentPadding: const EdgeInsets.symmetric(vertical: 12),
                   border: InputBorder.none,
                 ),
               ),
@@ -1594,6 +2303,17 @@ class _Composer extends StatelessWidget {
             ValueListenableBuilder<TextEditingValue>(
               valueListenable: controller,
               builder: (context, value, child) {
+                if (sending)
+                  return const Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 14),
+                    child: SizedBox.square(
+                      dimension: 20,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        semanticsLabel: 'Отправка',
+                      ),
+                    ),
+                  );
                 if (value.text.trim().isNotEmpty) {
                   return IconButton(
                     tooltip: 'Отправить',
@@ -1606,34 +2326,35 @@ class _Composer extends StatelessWidget {
                 }
                 return Row(
                   children: [
-                    const _PreviewIcon(
+                    _PreviewIcon(
+                      onTap: onEmoji,
                       label: 'Эмодзи',
                       icon: AssetIcon('smile', 22),
                     ),
-                    if (!sending)
-                      _recordButton(
-                        context,
-                        MessageType.videoNote,
-                        'Записать видеосообщение',
-                        'camera',
-                      )
-                    else
-                      const _PreviewIcon(
-                        label: 'Видеосообщение',
-                        icon: AssetIcon('camera', 22),
-                      ),
-                    if (!sending)
-                      _recordButton(
-                        context,
-                        MessageType.voice,
-                        'Записать голосовое сообщение',
-                        'mic',
-                      )
-                    else
-                      const _PreviewIcon(
-                        label: 'Голосовое сообщение',
-                        icon: AssetIcon('mic', 22),
-                      ),
+                    if (!textOnly) ...[
+                      if (!sending)
+                        _recordButton(
+                          MessageType.videoNote,
+                          'Записать видеосообщение',
+                          'camera',
+                        )
+                      else
+                        const _PreviewIcon(
+                          label: 'Видеосообщение',
+                          icon: AssetIcon('camera', 22),
+                        ),
+                      if (!sending)
+                        _recordButton(
+                          MessageType.voice,
+                          'Записать голосовое сообщение',
+                          'mic',
+                        )
+                      else
+                        const _PreviewIcon(
+                          label: 'Голосовое сообщение',
+                          icon: AssetIcon('mic', 22),
+                        ),
+                    ],
                   ],
                 );
               },
@@ -1644,34 +2365,27 @@ class _Composer extends StatelessWidget {
     );
   }
 
-  Widget _recordButton(
-    BuildContext context,
-    MessageType type,
-    String label,
-    String icon,
-  ) => RecordingGestureButton(
-    label: label,
-    icon: icon,
-    onHold: () => onStartRecording(type, handsFree: false),
-    onDrag: recorder.drag,
-    onRelease: recorder.release,
-    onCancel: recorder.cancelHold,
-    onHandsFree: () => onStartRecording(type, handsFree: true),
-    onHint: () {
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(
-          const SnackBar(
-            content: Text('Удерживай кнопку для записи'),
-            duration: Duration(seconds: 2),
-          ),
-        );
-    },
-  );
+  Widget _recordButton(MessageType type, String label, String icon) =>
+      RecordingGestureButton(
+        label: label,
+        icon: icon,
+        onHold: () => onStartRecording(type, handsFree: false),
+        onDrag: recorder.drag,
+        onRelease: recorder.release,
+        onCancel: recorder.cancelHold,
+        onHandsFree: () => onStartRecording(type, handsFree: true),
+        onHint: recorder.showHoldHint,
+      );
 }
 
 class _PreviewIcon extends StatelessWidget {
-  const _PreviewIcon({required this.label, required this.icon, this.size = 42});
+  const _PreviewIcon({
+    required this.label,
+    required this.icon,
+    this.size = 42,
+    this.onTap,
+  });
+  final VoidCallback? onTap;
 
   final String label;
   final Widget icon;
@@ -1679,6 +2393,16 @@ class _PreviewIcon extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (onTap != null)
+      return SizedBox.square(
+        dimension: size,
+        child: IconButton(
+          tooltip: label,
+          padding: EdgeInsets.zero,
+          onPressed: onTap,
+          icon: icon,
+        ),
+      );
     return Semantics(
       button: true,
       enabled: false,
@@ -1687,6 +2411,72 @@ class _PreviewIcon extends StatelessWidget {
       child: SizedBox.square(
         dimension: size,
         child: Center(child: icon),
+      ),
+    );
+  }
+}
+
+class _ChannelPost extends StatelessWidget {
+  const _ChannelPost(this.author, this.message, this.onActions);
+  final String author;
+  final PreviewMessage message;
+  final VoidCallback onActions;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = VibicPalette.of(context);
+    final lines = message.content.split('\n');
+    return GestureDetector(
+      onLongPress: onActions,
+      child: Container(
+        decoration: BoxDecoration(
+          color: colors[VibicColor.surface],
+          borderRadius: BorderRadius.circular(20),
+        ),
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 10),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              author,
+              style: TextStyle(
+                color: colors[VibicColor.accent],
+                fontWeight: FontWeight.w600,
+                fontSize: 13,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              lines.first,
+              style: TextStyle(
+                color: colors[VibicColor.text],
+                fontSize: 18,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            if (lines.length > 1) ...[
+              const SizedBox(height: 6),
+              Text(
+                lines.skip(1).join('\n'),
+                style: TextStyle(
+                  color: colors[VibicColor.text],
+                  fontSize: 15,
+                  height: 1.4,
+                ),
+              ),
+            ],
+            Align(
+              alignment: Alignment.centerRight,
+              child: Text(
+                message.time,
+                style: TextStyle(
+                  color: colors[VibicColor.mutedText],
+                  fontSize: 11,
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -1729,8 +2519,11 @@ class _MessageBubble extends StatelessWidget {
             width: math.min(229, constraints.maxWidth),
             child: _VoiceMessage(message, playback, receipt),
           ),
-          MessageType.videoNote => SizedBox(
-            width: math.min(226, constraints.maxWidth),
+          MessageType.videoNote || MessageType.video => SizedBox(
+            width: math.min(
+              message.type == MessageType.video ? 288 : 226,
+              constraints.maxWidth,
+            ),
             child: VideoNoteBubble(
               photos: photos,
               message: message,
@@ -1760,6 +2553,26 @@ class _MessageBubble extends StatelessWidget {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  if (message.reply != null)
+                    Container(
+                      padding: const EdgeInsets.all(6),
+                      margin: const EdgeInsets.only(bottom: 5),
+                      decoration: BoxDecoration(
+                        color: Colors.black12,
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Text(
+                        '↩ ${message.reply}',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: message.outgoing
+                              ? colors[VibicColor.onOutgoingBubble]
+                              : colors[VibicColor.text],
+                        ),
+                      ),
+                    ),
                   Text(
                     message.content,
                     style: TextStyle(
@@ -1774,6 +2587,11 @@ class _MessageBubble extends StatelessWidget {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.end,
                     children: [
+                      if (message.edited)
+                        const Text(
+                          'изм. ',
+                          style: TextStyle(fontSize: 10, color: Colors.white70),
+                        ),
                       _Timestamp(message.time, outgoing: message.outgoing),
                       ?receipt,
                     ],
@@ -1861,22 +2679,33 @@ class _PhotoMessage extends StatelessWidget {
           children: [
             GestureDetector(
               onTap: onTap,
-              child: message.mediaId == null || photos == null
-                  ? Image.asset(
-                      image,
-                      fit: BoxFit.cover,
-                      semanticLabel: 'Фото из переписки',
-                    )
-                  : ChatPhoto(
-                      id: message.mediaId!,
-                      loader: photos!,
-                      fit: BoxFit.cover,
-                      semanticLabel: 'Фото из переписки',
-                      fallback: ColoredBox(
-                        color: colors[VibicColor.surface],
-                        child: const Center(child: Icon(Icons.image_outlined)),
+              child: Hero(
+                tag: message,
+                child: message.mediaPath != null
+                    ? Image.file(
+                        File(message.mediaPath!),
+                        fit: BoxFit.cover,
+                        semanticLabel: 'Фото из переписки',
+                      )
+                    : message.mediaId == null || photos == null
+                    ? Image.asset(
+                        image,
+                        fit: BoxFit.cover,
+                        semanticLabel: 'Фото из переписки',
+                      )
+                    : ChatPhoto(
+                        id: message.mediaId!,
+                        loader: photos!,
+                        fit: BoxFit.cover,
+                        semanticLabel: 'Фото из переписки',
+                        fallback: ColoredBox(
+                          color: colors[VibicColor.surface],
+                          child: const Center(
+                            child: Icon(Icons.image_outlined),
+                          ),
+                        ),
                       ),
-                    ),
+              ),
             ),
             Positioned(
               bottom: 5,
@@ -1947,7 +2776,11 @@ class _VoiceMessage extends StatelessWidget {
 
   Widget _buildBubble(BuildContext context) {
     final colors = VibicPalette.of(context);
-    final hasAudio = message.mediaPath != null || message.mediaId != null;
+    final hasAudio =
+        message.mediaPath != null ||
+        message.mediaId != null ||
+        (Theme.of(context).platform == TargetPlatform.iOS &&
+            message.serverId == null);
     final active = identical(message, playback.active);
     final playing = active && playback.playing;
     final bars = message.waveform.isEmpty
@@ -1979,7 +2812,16 @@ class _VoiceMessage extends StatelessWidget {
                             : 'Воспроизвести голосовое сообщение',
                         onPressed: () => playback.toggle(message),
                         padding: EdgeInsets.zero,
-                        icon: playing
+                        icon: active && playback.loading
+                            ? const SizedBox.square(
+                                dimension: 16,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  semanticsLabel:
+                                      'Загрузка голосового сообщения',
+                                ),
+                              )
+                            : playing
                             ? const Icon(Icons.pause_rounded, size: 18)
                             : const AssetIcon('play', 15),
                       ),
@@ -1997,26 +2839,38 @@ class _VoiceMessage extends StatelessWidget {
                 children: [
                   SizedBox(
                     height: 28,
-                    child: FittedBox(
-                      fit: BoxFit.scaleDown,
-                      alignment: Alignment.centerLeft,
-                      child: Row(
-                        children: [
-                          for (var index = 0; index < bars.length; index++)
-                            Container(
-                              margin: const EdgeInsets.only(right: 2),
-                              width: 3,
-                              height: bars[index],
-                              decoration: BoxDecoration(
-                                color: index < played
-                                    ? colors[VibicColor.wavePlayed]
-                                    : colors[VibicColor.waveIdle],
-                                borderRadius: BorderRadius.circular(2),
-                              ),
+                    child: message.serverId != null && message.waveform.isEmpty
+                        ? Center(
+                            child: LinearProgressIndicator(
+                              value: active ? playback.progress : 0,
+                              color: colors[VibicColor.wavePlayed],
+                              backgroundColor: colors[VibicColor.waveIdle],
                             ),
-                        ],
-                      ),
-                    ),
+                          )
+                        : FittedBox(
+                            fit: BoxFit.scaleDown,
+                            alignment: Alignment.centerLeft,
+                            child: Row(
+                              children: [
+                                for (
+                                  var index = 0;
+                                  index < bars.length;
+                                  index++
+                                )
+                                  Container(
+                                    margin: const EdgeInsets.only(right: 2),
+                                    width: 3,
+                                    height: bars[index],
+                                    decoration: BoxDecoration(
+                                      color: index < played
+                                          ? colors[VibicColor.wavePlayed]
+                                          : colors[VibicColor.waveIdle],
+                                      borderRadius: BorderRadius.circular(2),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
                   ),
                   _Timestamp(switch (message.duration) {
                     final duration? =>

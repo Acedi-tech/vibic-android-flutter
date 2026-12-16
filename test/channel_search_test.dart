@@ -301,6 +301,9 @@ void main() {
     await t.pump(const Duration(seconds: 5));
     await t.tap(find.text('Вайбы'));
     await t.pumpAndSettle();
+    expect(find.text('Мои вайбы'), findsOneWidget);
+    await t.tap(find.text('Общие вайбы'));
+    await t.pumpAndSettle();
   }
 
   Future<void> query(WidgetTester t, String value) async {
@@ -308,6 +311,39 @@ void main() {
     await t.pump(const Duration(milliseconds: 380));
     await t.pump();
   }
+
+  testWidgets(
+    'a channel returned in both server lists only appears once in My Vibes',
+    (t) async {
+      final api = makeApi(
+        (r) async => json(result),
+        chats: [
+          {...channel, 'my_role': 'owner', 'is_subscribed': true},
+          {'id': 'group', 'type': 'group', 'name': 'Группа'},
+        ],
+      );
+      await open(t, api);
+      expect(find.text('Горные маршруты'), findsNothing);
+      await t.tap(find.text('Мои вайбы'));
+      await t.pumpAndSettle();
+      expect(find.text('Горные маршруты'), findsOneWidget);
+      expect(find.text('Группа'), findsNothing);
+      await t.tap(find.text('Чаты'));
+      await t.pumpAndSettle();
+      expect(find.text('Группа'), findsOneWidget);
+      expect(find.text('Горные маршруты'), findsNothing);
+      await t.tap(find.text('Сообщества'));
+      await t.pumpAndSettle();
+      expect(find.text('Группа'), findsOneWidget);
+      expect(find.text('Горные маршруты'), findsNothing);
+      await t.tap(find.byTooltip('Папки чатов'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Создать папку'));
+      await t.pumpAndSettle();
+      expect(find.text('Группа'), findsOneWidget);
+      expect(find.text('Горные маршруты'), findsNothing);
+    },
+  );
 
   testWidgets(
     'public search ignores old responses and permits viewing without subscription, read receipts or composer',

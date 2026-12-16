@@ -1,4 +1,6 @@
 analyzer:
   exclude:
-    # Xcode stages plugin sources (including their own tests) during iOS builds.
-    - 'build/ios/SourcePackages/**'
+    # Generated outputs and platform folders managed by Flutter 3.50.
+    - build/**
+    - android/**
+    - ios/**

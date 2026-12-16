@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:vibic_flutter_preview/chat_api.dart';
+import 'package:vibic_flutter_preview/chat_attachment.dart';
 import 'package:vibic_flutter_preview/chat_photo.dart';
 import 'package:vibic_flutter_preview/chat_playback.dart';
 import 'package:vibic_flutter_preview/chat_realtime.dart';
@@ -20,15 +21,20 @@ http.Response _json(Object data, [int status = 200]) => http.Response(
   status,
   headers: {'content-type': 'application/json'},
 );
-Future<VibicApi> _session(MockClientHandler handler) async {
-  final uri = Uri.parse('https://api.invalid/v2');
+Future<VibicApi> _session(
+  MockClientHandler handler, {
+  bool internal = false,
+}) async {
+  final uri = Uri.parse(internal ? internalV2Url : 'https://api.invalid/v2');
   FlutterSecureStorage.setMockInitialValues({'vibic.refresh.$uri': 'test'});
   final api = VibicApi(
     baseUrl: uri,
     socketConnector: null,
     client: MockClient((r) async {
-      if (r.url.path == '/v2/auth/refresh')
+      if (r.url.path == '/v2/auth/refresh' ||
+          r.url.path == '/v2/auth/verify-code')
         return _json({
+          if (internal) 'user': {'id': 'me'},
           'access_token': 'a',
           'refresh_token': 'b',
           'access_expires_at': '2099-01-01T00:00:00Z',
@@ -37,7 +43,15 @@ Future<VibicApi> _session(MockClientHandler handler) async {
       return handler(r);
     }),
   );
-  await api.restoreSession();
+  if (internal) {
+    await api.verifyCode(
+      phone: 'fixture',
+      code: 'mock',
+      platform: TargetPlatform.iOS,
+    );
+  } else {
+    await api.restoreSession();
+  }
   return api;
 }
 
@@ -303,6 +317,248 @@ void main() {
     return File('${dir.path}/temp').writeAsBytes([1, 2, 3]);
   }
 
+  test(
+    'stand thumbnails use only the selected media origin, without credentials',
+    () async {
+      final url = Uri.parse('$internalV2Url/media/download?signature=test');
+      var calls = 0;
+      Future<http.Response> get(http.Request r) async {
+        calls++;
+        expect(r.url, url);
+        expect(r.headers.containsKey('authorization'), isFalse);
+        expect(r.followRedirects, isFalse);
+        return http.Response.bytes([1, 2, 3], 200);
+      }
+
+      final cancelled = Completer<void>();
+      final normal = await _session(get);
+      await expectLater(
+        normal.downloadPhoto(url, cancelled.future),
+        throwsA(isA<VibicProblem>()),
+      );
+      final stand = await _session(get, internal: true);
+      await expectLater(
+        stand.downloadPhoto(url.replace(path: '/v2/me'), cancelled.future),
+        throwsA(isA<VibicProblem>()),
+      );
+      expect(await stand.downloadPhoto(url, cancelled.future), [1, 2, 3]);
+      expect(calls, 1);
+    },
+  );
+
+  test('HTTP signed media is only accepted at the selected test origin', () {
+    const url = '$internalV2Url/media/download?signature=test';
+    expect(mediaEndpoint(url), isNull);
+    expect(mediaEndpoint(url, testStand: true), Uri.parse(url));
+    for (final other in [
+      'http://example.org:8080/v2/media',
+      'http://176.123.162.135:8000/v2/media',
+      'http://user@176.123.162.135:8080/v2/media',
+      'http://176.123.162.135:8080/v2/media#other',
+      'file:///tmp/test',
+    ]) {
+      expect(mediaEndpoint(other, testStand: true), isNull);
+    }
+  });
+  test('a rejected post retries its completed voice upload with the same request ID', () async {
+    var puts = 0, sent = 0;
+    final api = await _session((r) async {
+      if (r.url.path == '/v2/media/uploads') {
+        expect(jsonDecode(r.body), {
+          'kind': 'voice',
+          'size': 3,
+          'file_name': 'voice.m4a',
+          'duration_ms': 1432,
+          'waveform': [0, 128, 255],
+        });
+        return _json({'media_id': 'm1', 'upload': _put}, 201);
+      }
+      if (r.method == 'PUT') {
+        puts++;
+        expect(r.headers['authorization'], isNull);
+        return http.Response('', 200);
+      }
+      if (r.url.path == '/v2/media/m1/complete') {
+        return _json({
+          'id': 'm1',
+          'kind': 'voice',
+          'file_size': 3,
+          'blocked': false,
+        });
+      }
+      expect(r.url.path, '/v2/chats/c1/messages');
+      expect(jsonDecode(r.body), {
+        'type': 'voice',
+        'client_message_id': 'one',
+        'attachments': [
+          {'media_id': 'm1'},
+        ],
+      });
+      if (++sent == 1) return _json({}, 503);
+      return _json({
+        'id': 'ack',
+        'seq': 4,
+        'chat_id': 'c1',
+        'is_mine': true,
+        'type': 'voice',
+        'attachments': [
+          {'id': 'm1', 'kind': 'voice', 'duration_ms': 1432},
+        ],
+      }, 201);
+    });
+    final pending = ChatAttachment(
+      ChatApi(api),
+      'c1',
+      PreviewMessage(
+        '',
+        '',
+        type: MessageType.voice,
+        duration: const Duration(milliseconds: 1432),
+        waveform: const [0, .5, 1],
+        mediaPath: (await sample()).path,
+      ),
+      requestId: 'one',
+    );
+    await expectLater(pending.send(allowed: () => true), fails);
+    final sentMessage = await pending.send(allowed: () => true);
+    expect(sentMessage.mediaId, 'm1');
+    expect(sentMessage.serverId, 'ack');
+    expect(sentMessage.mediaPath, isNull);
+    expect(puts, 1);
+    expect(sent, 2);
+  });
+  test(
+    'access loss after storage completion prevents posting a message',
+    () async {
+      var allowed = true;
+      final api = await _session((r) async {
+        if (r.url.path == '/v2/media/uploads')
+          return _json({'media_id': 'm2', 'upload': _put}, 201);
+        if (r.method == 'PUT') return http.Response('', 200);
+        expect(r.url.path, '/v2/media/m2/complete');
+        allowed = false;
+        return _json({
+          'id': 'm2',
+          'kind': 'voice',
+          'file_size': 3,
+          'blocked': false,
+        });
+      });
+      final pending = ChatAttachment(
+        ChatApi(api),
+        'c1',
+        PreviewMessage(
+          '',
+          '',
+          type: MessageType.voice,
+          duration: const Duration(seconds: 2),
+          mediaPath: (await sample()).path,
+        ),
+      );
+      await expectLater(pending.send(allowed: () => allowed), fails);
+      expect(allowed, isFalse);
+    },
+  );
+  test(
+    'history distinguishes ordinary video, photo, voice and round video',
+    () async {
+      const kinds = ['image', 'video', 'voice', 'video_note'];
+      final api = await _session(
+        (r) async => _json({
+          'items': [
+            for (final (i, kind) in kinds.indexed)
+              {
+                'seq': i + 1,
+                'id': 'msg$i',
+                'type': i < 2 ? 'album' : kind,
+                'attachments': [
+                  {
+                    'id': 'file$i',
+                    'kind': kind,
+                    'duration_ms': i == 0 ? null : 1234,
+                  },
+                ],
+              },
+          ],
+        }),
+      );
+      final messages = (await ChatApi(api).history('c')).messages;
+      expect(messages.map((m) => m.type), [
+        MessageType.photo,
+        MessageType.video,
+        MessageType.voice,
+        MessageType.videoNote,
+      ]);
+      expect(messages.map((m) => m.mediaId), [
+        'file0',
+        'file1',
+        'file2',
+        'file3',
+      ]);
+      expect(messages.last.duration, const Duration(milliseconds: 1234));
+    },
+  );
+  test(
+    'photo upload reads dimensions and posts only the completed image id',
+    () async {
+      final file = File('assets/anna.png');
+      final size = await file.length();
+      final api = await _session((r) async {
+        if (r.url.path == '/v2/media/uploads') {
+          final m = jsonDecode(r.body);
+          expect(m['kind'], 'image');
+          expect(m['file_name'], 'photo.png');
+          expect(m['width'], greaterThan(0));
+          expect(m['height'], greaterThan(0));
+          expect(m['size'], size);
+          return _json({
+            'media_id': 'image-id',
+            'upload': {
+              ..._put,
+              'headers': {'Content-Length': '$size'},
+            },
+          }, 201);
+        }
+        if (r.method == 'PUT') {
+          expect(r.contentLength, size);
+          expect(r.headers['authorization'], isNull);
+          return http.Response('', 200);
+        }
+        if (r.url.path == '/v2/media/image-id/complete') {
+          return _json({
+            'id': 'image-id',
+            'kind': 'image',
+            'file_size': size,
+            'blocked': false,
+          });
+        }
+        expect(jsonDecode(r.body), {
+          'client_message_id': 'test',
+          'type': 'album',
+          'attachments': [
+            {'media_id': 'image-id'},
+          ],
+        });
+        return _json({
+          'seq': 4,
+          'id': 'msg',
+          'type': 'album',
+          'is_mine': true,
+          'attachments': [
+            {'id': 'image-id', 'kind': 'image'},
+          ],
+        }, 201);
+      });
+      final result = await ChatAttachment(
+        ChatApi(api),
+        'c',
+        PreviewMessage('', '', type: MessageType.photo, mediaPath: file.path),
+        requestId: 'test',
+      ).send(allowed: () => true);
+      expect(result.type, MessageType.photo);
+      expect(result.mediaId, 'image-id');
+    },
+  );
   PreviewMessage recording(File file, {int ms = 1403}) => PreviewMessage(
     '0:01',
     '11:32',

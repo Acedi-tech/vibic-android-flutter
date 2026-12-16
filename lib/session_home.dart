@@ -54,6 +54,8 @@ class _SessionHomeState extends State<SessionHome> {
       _restoreError = null;
     });
     try {
+      await widget.api.checkStand();
+      if (!mounted) return;
       final user = await widget.api.restoreSession();
       if (mounted) _signedIn(user);
     } on VibicProblem catch (error) {
@@ -92,7 +94,7 @@ class _SessionHomeState extends State<SessionHome> {
       return LoginScreen(api: widget.api, onSignedIn: _signedIn);
     }
     if (user['first_name'] == null) {
-      return _NameScreen(api: widget.api, onSaved: _signedIn);
+      return RegistrationNameScreen(api: widget.api, onSaved: _signedIn);
     }
     return ChatsScreen(
       api: widget.api,
@@ -102,17 +104,17 @@ class _SessionHomeState extends State<SessionHome> {
   }
 }
 
-class _NameScreen extends StatefulWidget {
-  const _NameScreen({required this.api, required this.onSaved});
+class RegistrationNameScreen extends StatefulWidget {
+  const RegistrationNameScreen({required this.api, required this.onSaved});
 
   final VibicApi api;
   final ValueChanged<VibicJson> onSaved;
 
   @override
-  State<_NameScreen> createState() => _NameScreenState();
+  State<RegistrationNameScreen> createState() => RegistrationNameScreenState();
 }
 
-class _NameScreenState extends State<_NameScreen> {
+class RegistrationNameScreenState extends State<RegistrationNameScreen> {
   final _name = TextEditingController();
   bool _saving = false;
   String? _error;

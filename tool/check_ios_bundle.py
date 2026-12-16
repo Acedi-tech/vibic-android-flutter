@@ -103,7 +103,7 @@ def main():
         if args.distribution_team:
             subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", str(app)],
                            capture_output=True, check=True)
-            result = subprocess.run(["/usr/bin/codesign", "-d", "--entitlements", "-", str(app)],
+            result = subprocess.run(["/usr/bin/codesign", "-d", "--xml", "--entitlements", "-", str(app)],
                                     capture_output=True, check=True)
             check_signing(plistlib.loads(result.stdout), args.distribution_team, args.bundle_id,
                           args.require_push)

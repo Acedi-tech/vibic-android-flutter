@@ -11,6 +11,7 @@ import 'vibic_link.dart';
 class NewChatScreen extends StatefulWidget {
   const NewChatScreen({
     this.api,
+    this.creationApi,
     this.people = const [],
     this.phoneBook,
     this.initialQuery = '',
@@ -18,6 +19,7 @@ class NewChatScreen extends StatefulWidget {
   });
 
   final ChatApi? api;
+  final ChatApi? creationApi;
   final List<PreviewChat> people;
   final PhoneBook? phoneBook;
   final String initialQuery;
@@ -38,6 +40,7 @@ class _NewChatScreenState extends State<NewChatScreen> {
     ...demoChats.where((chat) => chat.type == ChatType.personal),
     const PreviewChat(
       name: 'Мария',
+      peerId: 'demo-maria',
       preview: '',
       time: '',
       image: 'new-chat-anna.png',
@@ -47,6 +50,7 @@ class _NewChatScreenState extends State<NewChatScreen> {
   late final _searchText = TextEditingController(text: widget.initialQuery);
   late String _query = widget.initialQuery.trim().toLowerCase();
   List<PreviewChat> _remotePeople = const [];
+  final _searchFocus = FocusNode();
   bool _searched = false;
   bool _busy = false;
   String? _error;
@@ -65,6 +69,7 @@ class _NewChatScreenState extends State<NewChatScreen> {
   @override
   void dispose() {
     widget.phoneBook?.removeListener(_contactsChanged);
+    _searchFocus.dispose();
     _searchText.dispose();
     super.dispose();
   }
@@ -176,7 +181,7 @@ class _NewChatScreenState extends State<NewChatScreen> {
   }
 
   Future<void> _create({required bool channel}) async {
-    final api = widget.api;
+    final api = widget.api ?? widget.creationApi;
     if (api == null) {
       _showUnavailable();
       return;
@@ -187,7 +192,10 @@ class _NewChatScreenState extends State<NewChatScreen> {
       MaterialPageRoute(
         builder: (_) => channel
             ? ChatCreationScreen(api: api)
-            : GroupParticipantsScreen(api: api, people: widget.people),
+            : GroupParticipantsScreen(
+                api: api,
+                people: widget.api == null ? _demoPeople : widget.people,
+              ),
       ),
     );
     if (mounted && chat != null) Navigator.pop(context, chat);
@@ -282,6 +290,7 @@ class _NewChatScreenState extends State<NewChatScreen> {
                     children: [
                       TextField(
                         controller: _searchText,
+                        focusNode: _searchFocus,
                         readOnly: _busy,
                         onChanged: (query) => setState(() {
                           _query = query.trim().toLowerCase();
@@ -305,7 +314,13 @@ class _NewChatScreenState extends State<NewChatScreen> {
                             color: colors[VibicColor.newChatSecondaryText],
                           ),
                           prefixIcon: InkWell(
-                            onTap: widget.api == null || _busy ? null : _search,
+                            onTap: _busy
+                                ? null
+                                : widget.api == null
+                                ? () =>
+                                      FocusScope.of(context)
+                                          .requestFocus(_searchFocus)
+                                : _search,
                             child: const Padding(
                               padding: EdgeInsets.fromLTRB(13, 0, 7, 0),
                               child: AssetIcon('new-chat-search', 19),

@@ -1,8 +1,10 @@
+import 'dart:typed_data';
+
 import 'package:flutter/painting.dart';
 
 enum ChatType { personal, community }
 
-enum MessageType { text, photo, voice, videoNote }
+enum MessageType { text, photo, voice, videoNote, video }
 
 class PreviewContactPreferences {
   bool added = false;
@@ -16,6 +18,7 @@ class PreviewChat {
     required this.time,
     this.type = ChatType.personal,
     this.isChannel = false,
+    this.localMembers,
     this.isGuest = false,
     this.restriction,
     this.image,
@@ -32,6 +35,8 @@ class PreviewChat {
     this.serverId,
     this.peerId,
     this.avatarId,
+    this.localAvatar,
+    this.allowInvites = true,
     this.lastSeen,
     this.lastReadSeq,
     this.readByOthers = 0,
@@ -46,6 +51,7 @@ class PreviewChat {
   final String time;
   final ChatType type;
   final bool isChannel;
+  final List<String>? localMembers;
   final bool isGuest;
   final String? restriction;
   final String? image;
@@ -62,6 +68,8 @@ class PreviewChat {
   final String? serverId;
   final String? peerId;
   final String? avatarId;
+  final Uint8List? localAvatar;
+  final bool allowInvites;
   final DateTime? lastSeen;
   final int? lastReadSeq;
   final int readByOthers;
@@ -91,6 +99,9 @@ class PreviewMessage {
     this.mediaId,
     this.thumbnailId,
     this.duration,
+    this.reply,
+    this.invite,
+    this.edited = false,
   });
 
   final String content;
@@ -111,10 +122,14 @@ class PreviewMessage {
   final String? mediaId;
   final String? thumbnailId;
   final Duration? duration;
+  final String? reply;
+  final String? invite;
+  final bool edited;
 
   String get preview => switch (type) {
     MessageType.text => content,
     MessageType.photo => 'Фотография',
+    MessageType.video => 'Видео',
     MessageType.voice => 'Голосовое сообщение',
     MessageType.videoNote => 'Видеосообщение',
   };
@@ -123,6 +138,7 @@ class PreviewMessage {
 const demoChats = [
   PreviewChat(
     name: 'Анна Петрова',
+    peerId: 'demo-0',
     preview: 'Встретимся у входа в семь?',
     time: '14:32',
     image: 'anna.png',
@@ -166,6 +182,7 @@ const demoChats = [
   ),
   PreviewChat(
     name: 'Дмитрий',
+    peerId: 'demo-1',
     preview: 'Голосовое сообщение',
     time: '12:45',
     image: 'dmitry.png',
@@ -181,12 +198,16 @@ const demoChats = [
   ),
   PreviewChat(
     name: 'Елена',
+    peerId: 'demo-2',
     preview: 'Отправила фотографии',
     time: '10:08',
     image: 'elena.png',
   ),
   PreviewChat(
     name: 'Редакция',
+    isChannel: true,
+    username: 'editorial',
+    messages: [PreviewMessage('Беру текст в работу', '09:42')],
     preview: 'Лёша: Беру текст в работу',
     time: '09:42',
     initials: 'п.',
@@ -196,6 +217,7 @@ const demoChats = [
   ),
   PreviewChat(
     name: 'Алексей',
+    peerId: 'demo-3',
     preview: 'Спасибо за подборку!',
     time: 'Вчера',
     image: 'alex.png',

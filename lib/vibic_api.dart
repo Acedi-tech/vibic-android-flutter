@@ -29,17 +29,39 @@ Future<WebSocket> _connectVibicSocket(Uri url) async {
   }
 }
 
-/// Build-time endpoint, shared by HTTP, ticket-based sockets and token storage.
-/// No URL is valid for offline checks of the signed-out UI only.
-Uri? _buildEndpoint() {
-  const url = String.fromEnvironment('VIBIC_API_URL');
-  if (const bool.fromEnvironment('VIBIC_INTERNAL_HTTP')) {
-    if (!Platform.isAndroid || const bool.hasEnvironment('VIBIC_API_URL')) {
+/// Only the explicit internal build can select the fixed HTTP test origin.
+const internalV2Url = 'http://176.123.162.135:8080/v2';
+
+Uri? _buildEndpoint() => configuredApiEndpoint(
+  android: Platform.isAndroid,
+  iosDebug: Platform.isIOS && kDebugMode,
+  iosInternalTestFlight:
+      Platform.isIOS &&
+      kReleaseMode &&
+      const bool.fromEnvironment('VIBIC_TESTFLIGHT_STAND'),
+  internalHttp: const bool.fromEnvironment('VIBIC_INTERNAL_HTTP'),
+  hasDemoFlag: const bool.hasEnvironment('VIBIC_INTERNAL_DEMO'),
+  apiUrl: const bool.hasEnvironment('VIBIC_API_URL')
+      ? const String.fromEnvironment('VIBIC_API_URL')
+      : null,
+);
+
+@visibleForTesting
+Uri? configuredApiEndpoint({
+  required bool android,
+  required bool iosDebug,
+  bool iosInternalTestFlight = false,
+  required bool internalHttp,
+  required bool hasDemoFlag,
+  required String? apiUrl,
+}) {
+  if (hasDemoFlag || (iosInternalTestFlight && !internalHttp)) return null;
+  if (internalHttp) {
+    if ((!android && !iosDebug && !iosInternalTestFlight) || apiUrl != null)
       return null;
-    }
-    return Uri.parse('http://176.123.162.135:8080/v2');
+    return Uri.parse(internalV2Url);
   }
-  return secureApiEndpoint(url);
+  return secureApiEndpoint(apiUrl ?? '');
 }
 
 Uri? secureApiEndpoint(String value) {
@@ -166,6 +188,18 @@ class VibicApi {
 
   bool get hasRealtime => _endpoint != null && _socketConnector != null;
   bool get secureTransport => _endpoint?.scheme == 'https';
+  bool get testStand => _endpoint?.toString() == internalV2Url;
+  bool get temporarySession => testStand && !Platform.isAndroid;
+
+  Future<void> checkStand() async {
+    if (!temporarySession) return;
+    final response = await _request('GET', '/health');
+    if (response['status'] != 'ok') {
+      throw const VibicProblem(
+        'Тестовый сервер пока не готов. Повторите попытку.',
+      );
+    }
+  }
 
   Future<WebSocket?> openRealtime({required bool Function() connecting}) async {
     final connect = _socketConnector;
@@ -244,6 +278,7 @@ class VibicApi {
     final generation = _sessionGeneration;
     try {
       if (_tokens == null) {
+        if (temporarySession) return null;
         final refresh = await _credentialAction(
           () => _storage.read(key: _storageKey),
         );
@@ -409,7 +444,8 @@ class VibicApi {
       const expired = VibicProblem('Войдите снова.', status: 401);
       if (generation != _sessionGeneration) throw expired;
       try {
-        await _storage.write(key: _storageKey, value: tokens.refresh);
+        if (!temporarySession)
+          await _storage.write(key: _storageKey, value: tokens.refresh);
       } on PlatformException {
         throw const VibicProblem('Не удалось сохранить сессию на устройстве.');
       }
@@ -425,7 +461,7 @@ class VibicApi {
     _refreshing = null;
     final cleanup = _credentialAction(() async {
       try {
-        await _storage.delete(key: _storageKey);
+        if (!temporarySession) await _storage.delete(key: _storageKey);
       } finally {
         await historyCache?.erase(_baseUrl);
       }
@@ -545,7 +581,10 @@ class VibicApi {
       'media_blocked' => 'Файл заблокирован',
       'file_too_large' => 'Файл превышает допустимый размер.',
       'unsupported_file_type' => 'Этот формат файла не поддерживается.',
-      'invalid_code' => 'Неверный код. Проверьте SMS.',
+      'invalid_code' =>
+        testStand
+            ? 'Сервер отклонил тестовый код.'
+            : 'Неверный код. Проверьте SMS.',
       'code_expired' => 'Срок действия кода истёк. Запросите новый.',
       'phone_not_supported' => 'Этот номер не поддерживается.',
       'blocked_by_me' ||

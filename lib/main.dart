@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'demo_mode.dart';
 import 'history_cache.dart';
 import 'keyboard_target.dart';
 import 'login.dart';
@@ -25,13 +26,28 @@ Future<void> main() async {
   runApp(
     VibicApp(
       keyboardTargets: keyboardTargets,
-      api: VibicApi(historyCache: HistoryCache(photos: PhotoCache())),
+      api: VibicApi(
+        historyCache:
+            const bool.fromEnvironment('VIBIC_TESTFLIGHT_STAND') ||
+                (defaultTargetPlatform == TargetPlatform.iOS &&
+                    const bool.fromEnvironment('VIBIC_INTERNAL_HTTP'))
+            ? null
+            : HistoryCache(photos: PhotoCache()),
+      ),
     ),
   );
 }
 
 class VibicApp extends StatefulWidget {
-  const VibicApp({this.keyboardTargets, this.api, super.key});
+  const VibicApp({this.keyboardTargets, this.api, super.key}) : _preview = null;
+
+  const VibicApp.preview(Widget home, {super.key})
+    : assert(localDemoEnabled),
+      _preview = home,
+      api = null,
+      keyboardTargets = null;
+
+  final Widget? _preview;
 
   final Stream<int>? keyboardTargets;
   final VibicApi? api;
@@ -50,14 +66,18 @@ class _VibicAppState extends State<VibicApp> {
   @override
   void initState() {
     super.initState();
-    if (widget.api != null) unawaited(_restoreAppearance());
+    if (widget.api != null || widget._preview != null)
+      unawaited(_restoreAppearance());
   }
 
   Future<void> _restoreAppearance() async {
     try {
       final stored = await _storage.read(key: _themeKey);
-      if (mounted && !_changed && stored == ThemeMode.light.name) {
-        setState(() => _mode = ThemeMode.light);
+      final saved = ThemeMode.values
+          .where((mode) => mode.name == stored)
+          .firstOrNull;
+      if (mounted && !_changed && saved != null) {
+        setState(() => _mode = saved);
       }
     } on PlatformException {
       // The app can still use its default theme.
@@ -108,7 +128,9 @@ class _VibicAppState extends State<VibicApp> {
           ),
           child: ColoredBox(
             color: theme.scaffoldBackgroundColor,
-            child: child!,
+            child: theme.platform == TargetPlatform.iOS
+                ? _KeyboardDismissal(child: child!)
+                : child!,
           ),
         );
         return VibicAppearance(
@@ -123,9 +145,62 @@ class _VibicAppState extends State<VibicApp> {
                 ),
         );
       },
-      home: widget.api == null
+      home: localDemoEnabled && widget._preview != null
+          ? widget._preview
+          : widget.api == null
           ? const LoginScreen()
           : SessionHome(api: widget.api!),
     );
   }
+}
+
+// The nested field/button wins a tap. Observe vertical travel without
+// competing with scrolling, text selection or the tab bar for the gesture.
+class _KeyboardDismissal extends StatefulWidget {
+  const _KeyboardDismissal({required this.child});
+  final Widget child;
+
+  @override
+  State<_KeyboardDismissal> createState() => _KeyboardDismissalState();
+}
+
+class _KeyboardDismissalState extends State<_KeyboardDismissal> {
+  int? _pointer;
+  Offset _origin = Offset.zero;
+  FocusNode? _field;
+
+  void _dismiss() {
+    final focus = FocusManager.instance.primaryFocus;
+    if (focus?.context?.findAncestorWidgetOfExactType<EditableText>() != null ||
+        focus?.context?.widget is EditableText ||
+        MediaQuery.viewInsetsOf(context).bottom > 0) {
+      focus?.unfocus();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Listener(
+    onPointerDown: (e) {
+      _pointer = e.pointer;
+      _origin = e.position;
+      _field = FocusManager.instance.primaryFocus;
+    },
+    onPointerMove: (e) {
+      if (e.pointer != _pointer || _field != FocusManager.instance.primaryFocus)
+        return;
+      final delta = e.position - _origin;
+      if (delta.dy.abs() > 16 && delta.dy.abs() > delta.dx.abs()) {
+        _pointer = null;
+        _dismiss();
+      }
+    },
+    onPointerCancel: (_) => _pointer = null,
+    onPointerUp: (_) => _pointer = null,
+    child: GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      excludeFromSemantics: true,
+      onTap: _dismiss,
+      child: widget.child,
+    ),
+  );
 }
