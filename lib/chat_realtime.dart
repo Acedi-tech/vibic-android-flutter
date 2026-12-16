@@ -45,7 +45,12 @@ class RealtimeFrame extends RealtimeNotice {
 }
 
 class ChatRealtime {
-  ChatRealtime(this._api);
+  ChatRealtime(this._api) : _session = _api.sessionGeneration;
+
+  // Socket callbacks can outlive the account that obtained the ticket.
+  final int _session;
+  bool get _sameSession =>
+      !_api.sessionExpired.value && _api.sessionGeneration == _session;
 
   final VibicApi _api;
   final _events = StreamController<RealtimeNotice>.broadcast();
@@ -62,11 +67,11 @@ class ChatRealtime {
   Stream<RealtimeNotice> get events => _events.stream;
 
   void listRefreshed(List<PreviewChat> chats) {
-    if (!_events.isClosed) _events.add(RefreshedChats(chats));
+    if (_sameSession && !_events.isClosed) _events.add(RefreshedChats(chats));
   }
 
   void refreshFromPush() {
-    if (_running && !_events.isClosed && !_api.sessionExpired.value) {
+    if (_running && !_events.isClosed && _sameSession) {
       _events.add(const RealtimeSync(refreshChats: true));
     }
   }
@@ -75,7 +80,7 @@ class ChatRealtime {
     final socket = _socket;
     if (!_running ||
         socket == null ||
-        _api.sessionExpired.value ||
+        !_sameSession ||
         chatId.isEmpty ||
         _typingCooldowns.containsKey(chatId))
       return;
@@ -98,10 +103,11 @@ class ChatRealtime {
   }
 
   void start() {
-    if (_running || _events.isClosed || _api.sessionExpired.value) return;
+    if (_running || _events.isClosed || !_sameSession) return;
     _running = true;
     _retrySeconds = 1;
     _syncTimer = Timer.periodic(const Duration(seconds: 20), (_) {
+      if (!_sameSession) return stop();
       _events.add(RealtimeSync(refreshChats: _socket == null));
     });
     unawaited(_connect(++_generation));
@@ -124,8 +130,12 @@ class ChatRealtime {
     unawaited(_events.close());
   }
 
-  bool _isCurrent(int generation) =>
-      _running && generation == _generation && !_api.sessionExpired.value;
+  bool _isCurrent(int generation) {
+    if (!_running || generation != _generation) return false;
+    if (_sameSession) return true;
+    stop();
+    return false;
+  }
 
   Future<void> _connect(int generation) async {
     if (!_isCurrent(generation)) return;

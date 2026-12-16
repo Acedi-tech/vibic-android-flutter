@@ -20,8 +20,9 @@ class PushSession {
     this.device, {
     required this.onOpen,
     required this.onSync,
-  });
+  }) : _generation = api.sessionGeneration;
 
+  final int _generation;
   final VibicApi api;
   final PushDevice device;
   final void Function(String chatId) onOpen;
@@ -40,7 +41,10 @@ class PushSession {
   bool _synced = false;
   Future<void> _pending = Future.value();
 
-  bool get _active => !_closed && !api.sessionExpired.value;
+  bool get _active =>
+      !_closed &&
+      !api.sessionExpired.value &&
+      api.sessionGeneration == _generation;
 
   Future<void> start() async {
     if (_started || !_active) return;

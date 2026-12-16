@@ -215,9 +215,8 @@ void main() {
     },
   );
 
-  test(
-    'native transport upgrades to WebSocket and receives a delayed frame',
-    () async {
+  for (final close in ['4401', 'session.revoked', 'replaced session']) {
+    test('native socket delivers delayed frames then handles $close', () async {
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       final base = Uri.parse('http://127.0.0.1:${server.port}/v2');
       FlutterSecureStorage.setMockInitialValues({'vibic.refresh.$base': 'old'});
@@ -233,7 +232,12 @@ void main() {
         client: MockClient(
           (request) async => switch (request.url.path) {
             '/v2/auth/refresh' => _json(_tokens),
-            '/v2/me' => _json({'first_name': 'Анна'}),
+            '/v2/me' => _json({'id': 'one', 'first_name': 'Анна'}),
+            '/v2/auth/verify-code' => _json({
+              ..._tokens,
+              'refresh_token': 'new-refresh',
+              'user': {'id': 'two'},
+            }),
             '/v2/realtime/ticket' => _json({'ticket': 'native'}, 201),
             _ => throw StateError(request.url.path),
           },
@@ -262,8 +266,44 @@ void main() {
       final event =
           await frame.timeout(const Duration(seconds: 5)) as RealtimeFrame;
       expect(event.message?['content'], 'Доставлено');
-    },
-  );
+      final ended = Completer<void>();
+      void expired() {
+        if (api.sessionExpired.value && !ended.isCompleted) ended.complete();
+      }
+
+      api.sessionExpired.addListener(expired);
+      addTearDown(() => api.sessionExpired.removeListener(expired));
+      if (close == 'replaced session') {
+        await api.verifyCode(
+          phone: 'test',
+          code: '123456',
+          platform: TargetPlatform.android,
+        );
+      }
+      if (close != '4401') {
+        peer.add(
+          jsonEncode({
+            'type': 'session.revoked',
+            'payload': {'reason': 'logout'},
+          }),
+        );
+      }
+      await peer.close(4401).timeout(const Duration(seconds: 5));
+      if (close == 'replaced session') {
+        await Future<void>.delayed(Duration.zero);
+        expect(api.activeSession?.account, 'two');
+        expect(api.sessionExpired.value, isFalse);
+      } else {
+        await ended.future.timeout(const Duration(seconds: 5));
+        expect(api.activeSession, isNull);
+        expect(await api.restoreSession(), isNull);
+      }
+      expect(
+        await const FlutterSecureStorage().read(key: 'vibic.refresh.$base'),
+        close == 'replaced session' ? 'new-refresh' : null,
+      );
+    });
+  }
 }
 
 class _LoopbackHttpOverrides extends HttpOverrides {}

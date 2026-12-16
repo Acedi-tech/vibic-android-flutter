@@ -83,6 +83,13 @@ class _Server {
               'refresh_token': 'test',
               'access_expires_at': '2099-01-01T00:00:00Z',
             });
+          case 'POST /v2/auth/verify-code':
+            return json({
+              'user': {'id': 'other'},
+              'access_token': 'new',
+              'refresh_token': 'fresh',
+              'access_expires_at': '2099-01-01T00:00:00Z',
+            });
           case 'GET /v2/me':
             return json({'id': 'me'});
           case 'GET /v2/me/settings':
@@ -276,6 +283,30 @@ void main() {
     expect(opened, isEmpty);
     expect(server.requests, isEmpty);
   });
+  test(
+    'replaced sessions ignore old notification taps, rotations and token reads',
+    () async {
+      await setup();
+      device.delayed = Completer<String>();
+      final starting = session.start();
+      await device.reads.future;
+      await api.verifyCode(
+        phone: 'test',
+        code: '123456',
+        platform: TargetPlatform.android,
+      );
+      device.delayed!.complete('old');
+      await starting;
+      device.changes.add('wrong-account');
+      device.taps.add(_message);
+      device.arrivals.add(_message);
+      await flush();
+      expect(api.activeSession?.account, 'other');
+      expect(server.requests, isEmpty);
+      expect(syncs, 0);
+      expect(opened, isEmpty);
+    },
+  );
   test('a late cached token cannot overwrite a newer rotation', () async {
     await setup();
     device.delayed = Completer<String>();
