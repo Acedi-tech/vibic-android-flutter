@@ -1319,9 +1319,39 @@ class _ConversationScreenState extends State<ConversationScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToLatest());
   }
 
+  static const _inputGap = 16.0;
+
+  double _closedBottom(BuildContext context) =>
+      math.max(24.0, MediaQuery.viewPaddingOf(context).bottom) + 13;
+
+  double _inputHeight(BuildContext context) => math.max(
+    50.0,
+    MediaQuery.textScalerOf(context).scale(_Composer.fontSize) * 1.25 + 12,
+  );
+
   void _showError(String text) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+    if (!mounted || _leaving) return;
+    // The input floats above the IME in a non-resizing Scaffold. The default
+    // bottom snackbar used to swallow a second tap on Send after a lost reply.
+    final keyboard = MediaQuery.viewInsetsOf(context).bottom;
+    final inputTop =
+        math.max(_closedBottom(context), keyboard + _inputGap) +
+        _inputHeight(context);
+    final room = math.max(
+      0.0,
+      MediaQuery.sizeOf(context).height -
+          MediaQuery.viewPaddingOf(context).vertical -
+          128,
+    );
+    ScaffoldMessenger.of(context)
+      ..clearSnackBars()
+      ..showSnackBar(
+        SnackBar(
+          behavior: SnackBarBehavior.floating,
+          margin: EdgeInsets.fromLTRB(16, 0, 16, math.min(inputTop + 8, room)),
+          content: Text(text),
+        ),
+      );
   }
 
   void _startRecording(MessageType type, {required bool handsFree}) {
@@ -1503,12 +1533,8 @@ class _ConversationScreenState extends State<ConversationScreen> {
     final hasAction = _reply != null || _editing != null;
     final keyboardInset = MediaQuery.viewInsetsOf(context).bottom;
     final keyboardTarget = KeyboardTarget.maybeOf(context);
-    final closedBottom =
-        math.max(24.0, MediaQuery.viewPaddingOf(context).bottom) + 13;
-    final composerHeight = math.max(
-      50.0,
-      MediaQuery.textScalerOf(context).scale(_Composer.fontSize) * 1.25 + 12,
-    );
+    final closedBottom = _closedBottom(context);
+    final composerHeight = _inputHeight(context);
     final composer = RepaintBoundary(
       child: !canSend
           ? const SizedBox.shrink()
@@ -1544,7 +1570,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
         widget.previewHeader &&
         _view.type == ChatType.personal &&
         !_view.isChannel;
-    const clearance = 16.0;
+    const clearance = _inputGap;
 
     Widget layout(double inset, Widget composer) {
       final composerBottom = math.max(clearance, closedBottom - inset);

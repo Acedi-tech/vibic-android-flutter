@@ -91,6 +91,7 @@ class _Scenario {
     int? lastEvent,
     HistoryCache? local,
     int? historyError,
+    Future<http.Response> Function(http.Request)? postMessage,
   }) async {
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     tester.view.devicePixelRatio = 1;
@@ -158,6 +159,8 @@ class _Scenario {
             });
           case 'GET /v2/chats/c/changes':
             return json({'items': [], 'has_more': false});
+          case 'POST /v2/chats/c/messages' when postMessage != null:
+            return postMessage(request);
           case 'POST /v2/chats/c/read':
             final body = jsonDecode(request.body) as Map;
             expectSync(body.keys, ['seq']);
@@ -209,6 +212,59 @@ class _Scenario {
 }
 
 void main() {
+  for (final echo in [true, false]) {
+    testWidgets(
+      'lost send reply retries a single message with WebSocket echo=$echo',
+      (t) async {
+        final scenario = _Scenario();
+        final posts = <VibicJson>[];
+        final ack = {..._message(2, mine: true), 'content': 'Проверка сети'};
+        await scenario.open(
+          t,
+          items: [_message(1)],
+          lastRead: 1,
+          postMessage: (request) async {
+            posts.add(jsonDecode(utf8.decode(request.bodyBytes)) as VibicJson);
+            if (posts.length == 1)
+              throw http.ClientException('connection lost');
+            return http.Response.bytes(
+              utf8.encode(jsonEncode(ack)),
+              200,
+              headers: {'content-type': 'application/json'},
+            );
+          },
+        );
+        final input = find.byType(TextField);
+        if (echo) {
+          addTearDown(t.view.resetViewInsets);
+          t.view.viewInsets = const FakeViewPadding(bottom: 260);
+        }
+        await t.enterText(input, 'Проверка сети');
+        await t.pump();
+        await t.tap(find.byTooltip('Отправить'));
+        await t.pumpAndSettle();
+        expect(posts, hasLength(1));
+        expect(posts.single['client_message_id'], isNotEmpty);
+        expect(find.byType(SnackBar), findsOneWidget);
+        expect(find.byTooltip('Отправить').hitTestable(), findsOneWidget);
+        expect(t.widget<TextField>(input).controller!.text, 'Проверка сети');
+        if (echo) {
+          scenario.chat.emit('message.new', {'message': ack});
+          await t.pumpAndSettle();
+        }
+        await t.tap(find.byTooltip('Отправить'));
+        await t.pumpAndSettle();
+        expect(posts, hasLength(2));
+        expect(posts.last, posts.first);
+        expect(t.widget<TextField>(input).controller!.text, isEmpty);
+        scenario.chat.emit('message.new', {'message': ack});
+        await t.pumpAndSettle();
+        expect(find.text('Проверка сети'), findsOneWidget);
+        await scenario.finish(t);
+      },
+    );
+  }
+
   testWidgets(
     'search loads earlier pages without acknowledging and reveals the selected message',
     (t) async {
