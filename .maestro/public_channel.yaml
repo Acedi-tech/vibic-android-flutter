@@ -4,6 +4,7 @@ appId: ${APP_ID}
 ---
 - launchApp:
     clearState: false
+    stopApp: false
 - tapOn: "Вайбы"
 - tapOn: ".*Поиск каналов.*"
 - inputText: "${CHANNEL_QUERY}"

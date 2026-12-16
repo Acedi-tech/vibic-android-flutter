@@ -1,0 +1,127 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:vibic_flutter_preview/compact_chat_header.dart';
+import 'package:vibic_flutter_preview/conversation.dart';
+import 'package:vibic_flutter_preview/demo_chats.dart';
+import 'package:vibic_flutter_preview/demo_space.dart';
+import 'package:vibic_flutter_preview/theme.dart';
+
+Future<void> openChat(
+  WidgetTester t,
+  PreviewChat chat, {
+  Brightness brightness = Brightness.dark,
+  double width = 390,
+  double scale = 1,
+  bool preview = true,
+}) async {
+  t.view.devicePixelRatio = 1;
+  t.view.physicalSize = Size(width, 844);
+  t.view.padding = const FakeViewPadding(top: 44, bottom: 20);
+  addTearDown(t.view.resetDevicePixelRatio);
+  addTearDown(t.view.resetPhysicalSize);
+  addTearDown(t.view.resetPadding);
+  await t.pumpWidget(
+    MaterialApp(
+      theme: vibicTheme(
+        brightness: brightness,
+        palette: brightness == Brightness.dark
+            ? const VibicPalette.dark()
+            : const VibicPalette.light(),
+      ),
+      builder: (context, child) => MediaQuery(
+        data: MediaQuery.of(context)
+            .copyWith(textScaler: TextScaler.linear(scale)),
+        child: child!,
+      ),
+      home: ConversationScreen(
+        previewHeader: preview,
+        chat: chat,
+        sent: const [],
+        pinnedIndices: [],
+        space: DemoSpace(),
+        onForward: (_) {},
+        onSend: (_) {},
+      ),
+    ),
+  );
+  await t.pumpAndSettle();
+}
+
+void main() {
+  for (final b in Brightness.values) {
+    testWidgets(
+      '06 centers the peer below the cutout and opens the profile in ${b.name}',
+      (t) async {
+        final chat = demoChats.first;
+        await openChat(t, chat, brightness: b);
+        expect(t.getTopLeft(find.byType(CompactChatHeader)).dy, 0);
+        expect(
+          t.getTopLeft(find.byTooltip('Меню чата')).dy,
+          greaterThanOrEqualTo(44),
+        );
+        expect(
+          t.getCenter(find.byTooltip('Меню чата')).dy,
+          t.getCenter(find.byTooltip('Назад')).dy,
+        );
+        expect(find.byKey(const ValueKey('chat-online')), findsOneWidget);
+        expect(find.bySemanticsLabel('${chat.name}, в сети'), findsOneWidget);
+        await t.tap(find.text(chat.name));
+        await t.pumpAndSettle();
+        expect(find.text('В сети'), findsOneWidget);
+        await t.tap(find.byTooltip('Назад'));
+        await t.pumpAndSettle();
+        expect(find.byType(CompactChatHeader), findsOneWidget);
+      },
+    );
+  }
+
+  testWidgets('offline peer and large names leave room for menu and back', (
+    t,
+  ) async {
+    const offline = PreviewChat(
+      name: 'Очень длинное имя собеседника',
+      preview: '',
+      time: '',
+    );
+    await openChat(t, offline, width: 320, scale: 1.6);
+    expect(find.byKey(const ValueKey('chat-online')), findsNothing);
+    expect(
+      t.getTopLeft(find.text(offline.name)).dx,
+      greaterThan(t.getTopRight(find.byTooltip('Назад')).dx),
+    );
+    expect(
+      t.getTopRight(find.text(offline.name)).dx,
+      lessThanOrEqualTo(t.getTopLeft(find.byTooltip('Меню чата')).dx),
+    );
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('menu updates notifications and opens search', (t) async {
+    await openChat(t, demoChats.first);
+    Future<void> tap(Finder button) async {
+      await t.tap(button);
+      await t.pumpAndSettle();
+    }
+
+    await tap(find.byTooltip('Меню чата'));
+    await tap(find.text('Выключить уведомления'));
+    await tap(find.byTooltip('Меню чата'));
+    expect(find.text('Включить уведомления'), findsOneWidget);
+    await tap(find.text('Поиск'));
+    expect(find.byType(CompactChatHeader), findsNothing);
+    expect(find.byType(TextField), findsOneWidget);
+  });
+
+  testWidgets('shared version retains the approved header by default', (
+    t,
+  ) async {
+    await openChat(t, demoChats.first, preview: false);
+    expect(find.byType(CompactChatHeader), findsNothing);
+    expect(find.text('в сети'), findsOneWidget);
+  });
+  testWidgets('community keeps participant details in preview', (t) async {
+    await openChat(t, demoChats[1]);
+    expect(find.byType(CompactChatHeader), findsNothing);
+    expect(find.byTooltip('Меню чата'), findsOneWidget);
+  });
+}

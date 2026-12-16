@@ -257,6 +257,7 @@ class ScreenFrame extends StatelessWidget {
     required this.child,
     this.minimum = const EdgeInsets.only(top: 45, bottom: 24),
     this.insetBottom = true,
+    this.insetTop = true,
     this.resizeForKeyboard = true,
     super.key,
   });
@@ -264,6 +265,7 @@ class ScreenFrame extends StatelessWidget {
   final Widget child;
   final EdgeInsets minimum;
   final bool insetBottom;
+  final bool insetTop;
   final bool resizeForKeyboard;
 
   @override
@@ -271,6 +273,7 @@ class ScreenFrame extends StatelessWidget {
     return Scaffold(
       resizeToAvoidBottomInset: resizeForKeyboard,
       body: SafeArea(
+        top: insetTop,
         bottom: insetBottom,
         minimum: minimum,
         child: Center(
@@ -307,7 +310,11 @@ class ChatAvatar extends StatelessWidget {
       initials ?? chat.initials ?? '',
       style: TextStyle(
         color: chat.initialsColor,
-        fontSize: initials == null ? 20 : 16,
+        fontSize: size < 40
+            ? size * .42
+            : initials == null
+            ? 20
+            : 16,
         fontWeight: initials == null ? FontWeight.w700 : FontWeight.w600,
       ),
     );

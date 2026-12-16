@@ -1,6 +1,7 @@
 """Negative checks for tool/android_apk.py. No keystore or Android SDK needed."""
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -8,6 +9,14 @@ import android_apk as apk
 
 
 class AndroidChecks(unittest.TestCase):
+    def test_preview_flag_is_opt_in_and_internal(self):
+        for mode in ("internal", "https", "offline"):
+            for preview in (True, False):
+                with self.subTest(mode=mode, preview=preview), patch.object(apk, "run") as run:
+                    apk.build(mode, 28, preview)
+                    self.assertEqual("--dart-define=VIBIC_CHAT_HEADER_06=true" in run.call_args.args,
+                                     preview and mode == "internal")
+
     def test_package_version_and_abi(self):
         report = (f"package: name='{apk.PACKAGE}' versionCode='19' versionName='0.1.0'\n"
                   "native-code: 'arm64-v8a'\n")

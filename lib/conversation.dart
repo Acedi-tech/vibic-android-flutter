@@ -16,6 +16,7 @@ import 'chat_read_cursor.dart';
 import 'chat_realtime.dart';
 import 'chat_recording.dart';
 import 'chat_upload.dart';
+import 'compact_chat_header.dart';
 import 'composer_actions.dart';
 import 'contact_profile.dart';
 import 'demo_chats.dart';
@@ -42,10 +43,13 @@ class ConversationScreen extends StatefulWidget {
     this.contactPreferences,
     this.space,
     this.onOpenLocal,
+    this.previewHeader = const bool.fromEnvironment('VIBIC_CHAT_HEADER_06'),
     super.key,
   });
 
   final PreviewChat chat;
+  // Opt-in comparison with Figma Mobile 03 / 06. Other platforms keep their default.
+  final bool previewHeader;
   final ChatApi? api;
   final List<PreviewMessage> sent;
   final ValueChanged<PreviewMessage> onSend;
@@ -1536,6 +1540,10 @@ class _ConversationScreenState extends State<ConversationScreen> {
             ),
     );
     final recording = _recorder.type != null;
+    final compact =
+        widget.previewHeader &&
+        _view.type == ChatType.personal &&
+        !_view.isChannel;
     const clearance = 16.0;
 
     Widget layout(double inset, Widget composer) {
@@ -1655,7 +1663,8 @@ class _ConversationScreenState extends State<ConversationScreen> {
         fit: StackFit.expand,
         children: [
           ScreenFrame(
-            minimum: const EdgeInsets.only(top: 45),
+            insetTop: !compact,
+            minimum: compact ? EdgeInsets.zero : const EdgeInsets.only(top: 45),
             insetBottom: false,
             resizeForKeyboard: false,
             child: Column(
@@ -1671,6 +1680,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
                       valueListenable: _online,
                       builder: (_, online, _) => _ConversationHeader(
                         _view,
+                        compact: compact,
                         onMenu: widget.space == null && server == null
                             ? null
                             : _menu,
@@ -2002,6 +2012,7 @@ class _HistoryScrollPhysics extends ScrollPhysics {
 class _ConversationHeader extends StatelessWidget {
   const _ConversationHeader(
     this.chat, {
+    required this.compact,
     required this.online,
     required this.onOpenProfile,
     this.onMenu,
@@ -2012,6 +2023,8 @@ class _ConversationHeader extends StatelessWidget {
   });
 
   final PreviewChat chat;
+
+  final bool compact;
 
   String? get _localSubtitle {
     if (chat.serverId != null) return null;
@@ -2039,6 +2052,18 @@ class _ConversationHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = VibicPalette.of(context);
+    if (compact) {
+      return CompactChatHeader(
+        chat: chat,
+        online: online,
+        onOpenProfile: onOpenProfile,
+        onMenu: onMenu,
+        muted: muted,
+        canRefresh: onRefresh != null,
+        refreshing: refreshing,
+        loadMedia: loadMedia,
+      );
+    }
     return Container(
       padding: const EdgeInsets.fromLTRB(8, 0, 14, 12),
       decoration: BoxDecoration(

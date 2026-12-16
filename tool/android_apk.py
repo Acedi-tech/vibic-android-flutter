@@ -131,9 +131,11 @@ class AndroidTools:
             "--out", target, source, stdin="android\n")
 
 
-def build(mode, code):
+def build(mode, code, header06=False):
     flags = {"internal": ["--dart-define=VIBIC_INTERNAL_HTTP=true"],
              "https": [f"--dart-define=VIBIC_API_URL={PROBE}"], "offline": []}
+    if header06:
+        flags["internal"].append("--dart-define=VIBIC_CHAT_HEADER_06=true")
     run("flutter.bat", "build", "apk", "--no-pub", "--release",
         "--target-platform=android-arm64", f"--build-name={VERSION}",
         f"--build-number={code}", *flags[mode], live=True)
@@ -147,7 +149,9 @@ def main():
     parser.add_argument("--code", type=int, default=19)
     parser.add_argument("--verify", type=Path, help="Only re-check an existing signed APK")
     parser.add_argument("--out-dir", type=Path, default=ROOT / "android/.local-apks")
+    parser.add_argument("--header06", action="store_true", help="Preview Mobile 03 chat header in internal APK")
     args = parser.parse_args()
+    require(not args.header06 or args.mode == "internal", "Header preview requires internal mode")
     require(18 < args.code <= 2100000000, "versionCode must increase from v18")
     require(digest(args.v18) == BASE_SHA, "Expected the recorded Vibic v18 APK")
     tools = AndroidTools()
@@ -170,7 +174,7 @@ def main():
         require(not target.exists(), f"Refusing to replace {target}")
         key = Path.home() / ".android/debug.keystore"
         require(key.is_file(), "Missing existing debug keystore; do not generate a new key")
-        source = build(args.mode, args.code)
+        source = build(args.mode, args.code, args.header06)
         target.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=target.parent) as temp:
             staged = Path(temp) / "signed.apk"

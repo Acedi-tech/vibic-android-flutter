@@ -1,26 +1,29 @@
-# T18. Use an authenticated test profile. No data reset or settings changes.
+# Authenticated test account. No changes to theme or personal information.
 appId: ${APP_ID}
 ---
 - launchApp:
     clearState: false
+    stopApp: false
+- extendedWaitUntil:
+    visible: "Профиль"
+    timeout: 18000
 - tapOn: "Профиль"
 - scrollUntilVisible:
     element:
-      text: ".*Помощь.*"
+      text: "(?s).*Тема оформления.*"
     direction: DOWN
-- tapOn: ".*Помощь.*"
-- assertVisible: ".*Раздел готовится.*"
-- extendedWaitUntil:
-    notVisible: ".*Раздел готовится.*"
-    timeout: 10000
+- tapOn: "(?s).*Тема оформления.*"
+- assertVisible: "Выберите тему оформления"
+- assertVisible: "Светлая"
+- assertVisible: "Тёмная"
+- assertVisible: "Как в системе"
+- back
 - scrollUntilVisible:
     element:
-      text: ".*Оценить Vibic.*"
+      text: "(?s).*Помощь.*"
     direction: DOWN
-- tapOn: ".*Оценить Vibic.*"
-- assertVisible: ".*Раздел готовится.*"
-- extendedWaitUntil:
-    notVisible: ".*Раздел готовится.*"
-    timeout: 10000
-- assertVisible: ".*Оценить Vibic.*"
+- tapOn: "(?s).*Помощь.*"
+- assertVisible: "ЧАСТО ЗАДАВАЕМЫЕ ВОПРОСЫ"
+- assertVisible: "(?s).*Как войти[?].*"
+- back
 - tapOn: "Чаты"

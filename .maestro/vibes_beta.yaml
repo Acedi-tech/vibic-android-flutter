@@ -1,0 +1,17 @@
+# Only switch between lists. Never join or publish to a channel.
+appId: ${APP_ID}
+---
+- launchApp:
+    clearState: false
+    stopApp: false
+- extendedWaitUntil:
+    visible: "Вайбы"
+    timeout: 18000
+- tapOn: "Вайбы"
+- assertVisible: "Мои вайбы"
+- tapOn: "Общие вайбы"
+- assertVisible: ".*Поиск каналов.*"
+- tapOn: "Мои вайбы"
+- assertVisible: "Общие вайбы"
+- tapOn: "Чаты"
+- assertNotVisible: "Общие вайбы"
