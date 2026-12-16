@@ -13,12 +13,14 @@ import io.flutter.plugin.common.StandardMethodCodec
 class MainActivity : FlutterActivity() {
     private var keyboardEvents: EventChannel.EventSink? = null
     private var keyboardTarget: Int? = null
+    private var notes: VideoNoteEncoder? = null
     private var media: MediaNetwork? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         // PackageManager may wait on Binder. Keep the UI responsive during the probe.
         val messenger = flutterEngine.dartExecutor.binaryMessenger
+        notes = VideoNoteEncoder(applicationContext, messenger)
         media = MediaNetwork(applicationContext, messenger)
         val packages = applicationContext.packageManager
         MethodChannel(
@@ -47,6 +49,8 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        notes?.close()
+        notes = null
         media?.close()
         media = null
         super.cleanUpFlutterEngine(flutterEngine)

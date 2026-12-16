@@ -6,6 +6,8 @@ import 'package:just_audio/just_audio.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:video_player/video_player.dart';
 
+import 'chat_photo.dart';
+import 'chat_recording.dart' show mediaDuration;
 import 'demo_chats.dart';
 import 'theme.dart';
 
@@ -151,17 +153,34 @@ class VideoNoteBubble extends StatelessWidget {
   const VideoNoteBubble({
     required this.message,
     required this.playback,
+    this.photos,
     this.receipt,
     super.key,
   });
 
   final PreviewMessage message;
   final ChatPlayback playback;
+  final PhotoLoader? photos;
   final Widget? receipt;
 
   @override
   Widget build(BuildContext context) {
     final colors = VibicPalette.of(context);
+    const fallback = Icon(Icons.videocam_outlined, size: 38);
+    final thumbnail = message.thumbnailId;
+    final label = switch (message.duration) {
+      final duration? when duration > Duration.zero => mediaDuration(duration),
+      _ => message.content,
+    };
+    final cover = thumbnail == null || photos == null
+        ? fallback
+        : ChatPhoto(
+            id: thumbnail,
+            loader: photos!,
+            fit: BoxFit.cover,
+            semanticLabel: 'Обложка видеосообщения',
+            fallback: fallback,
+          );
     return ListenableBuilder(
       listenable: playback,
       builder: (context, _) {
@@ -179,7 +198,7 @@ class VideoNoteBubble extends StatelessWidget {
                 child: ColoredBox(
                   color: colors[VibicColor.surface],
                   child: size == null || size.isEmpty
-                      ? const Icon(Icons.videocam_outlined, size: 38)
+                      ? cover
                       : FittedBox(
                           fit: BoxFit.cover,
                           child: SizedBox(
@@ -233,7 +252,7 @@ class VideoNoteBubble extends StatelessWidget {
                         children: [
                           Flexible(
                             child: Text(
-                              '${message.content} · ${message.time}',
+                              '$label · ${message.time}',
                               style: TextStyle(
                                 fontSize: math.min(
                                   12,

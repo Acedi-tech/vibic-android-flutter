@@ -203,9 +203,11 @@ void main() {
     expect(find.text('Доброе утро!'), findsOneWidget);
     expect(
       tester
-          .widget<RecordingGestureButton>(find.byType(RecordingGestureButton))
-          .label,
-      'Записать голосовое сообщение',
+          .widgetList<RecordingGestureButton>(
+            find.byType(RecordingGestureButton),
+          )
+          .map((button) => button.label),
+      ['Записать видеосообщение', 'Записать голосовое сообщение'],
     );
     await tester.enterText(find.byType(TextField), 'Привет!');
     await tester.pump();

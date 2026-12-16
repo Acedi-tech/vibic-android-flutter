@@ -89,6 +89,7 @@ class PreviewMessage {
     this.serverEventSeq,
     this.createdAt,
     this.mediaId,
+    this.thumbnailId,
     this.duration,
   });
 
@@ -108,6 +109,7 @@ class PreviewMessage {
   final int? serverEventSeq;
   final DateTime? createdAt;
   final String? mediaId;
+  final String? thumbnailId;
   final Duration? duration;
 
   String get preview => switch (type) {

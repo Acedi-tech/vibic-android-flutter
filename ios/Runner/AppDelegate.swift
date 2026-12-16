@@ -4,6 +4,8 @@ import Network
 
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
+  private let videoNotes = VideoNoteEncoder()
+
   override func application(
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
@@ -14,6 +16,7 @@ import Network
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
     let messenger = engineBridge.applicationRegistrar.messenger()
+    videoNotes.register(messenger)
     FlutterEventChannel(name: "vibic/wifi", binaryMessenger: messenger)
       .setStreamHandler(PhotoNetworkMonitor())
     FlutterMethodChannel(name: "vibic/media", binaryMessenger: messenger)

@@ -1051,6 +1051,8 @@ PreviewMessage _message(VibicJson json, {int readByOthers = 0}) {
       )
       .firstOrNull;
   final type = media == null ? MessageType.text : mediaType;
+  final preview = media?['thumbnail'];
+  final previewId = preview is VibicJson ? preview['id'] : null;
   final outgoing = json['is_mine'] == true;
   final seq = json['seq'] as int;
   final duration = media?['duration_ms'] as int?;
@@ -1087,6 +1089,13 @@ PreviewMessage _message(VibicJson json, {int readByOthers = 0}) {
     serverId: json['id'] as String,
     serverSeq: seq,
     serverEventSeq: json['event_seq'] as int?,
+    thumbnailId:
+        type == MessageType.videoNote &&
+            previewId is String &&
+            validResourceId(previewId) &&
+            previewId != media?['id']
+        ? previewId
+        : null,
     mediaId: type == MessageType.text ? null : media?['id'] as String?,
     duration: duration == null ? null : Duration(milliseconds: duration),
     waveform: (media?['waveform'] as List? ?? const [])

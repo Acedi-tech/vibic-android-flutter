@@ -337,6 +337,7 @@ class HistoryCache {
     m.duration?.inMilliseconds,
     m.waveform,
     m.canForward,
+    m.thumbnailId,
   ];
   static PreviewMessage _decodeMessage(List fields) => PreviewMessage(
     fields[4] as String,
@@ -353,6 +354,7 @@ class HistoryCache {
     forwardedFrom: fields[9] as String?,
     canForward: fields.length > 13 && fields[13] == true,
     mediaId: fields[10] as String?,
+    thumbnailId: fields.length > 14 ? fields[14] as String? : null,
     duration: fields[11] == null
         ? null
         : Duration(milliseconds: fields[11] as int),

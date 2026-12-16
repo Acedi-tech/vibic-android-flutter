@@ -915,7 +915,6 @@ class _ConversationScreenState extends State<ConversationScreen> {
         _loadingHistory)
       return;
     if (widget.api case final server?) {
-      if (type != MessageType.voice) return;
       _upload = ChatUpload(server, widget.chat.serverId!);
     }
     FocusScope.of(context).unfocus();
@@ -1075,7 +1074,6 @@ class _ConversationScreenState extends State<ConversationScreen> {
               onSend: _send,
               onStartRecording: _startRecording,
               recorder: _recorder,
-              allowVideo: server == null,
               sending: _sending || _loadingHistory,
             ),
     );
@@ -1542,7 +1540,6 @@ class _Composer extends StatelessWidget {
     required this.onTyping,
     required this.onStartRecording,
     required this.recorder,
-    required this.allowVideo,
     required this.sending,
   });
   static const fontSize = 16.0;
@@ -1552,7 +1549,6 @@ class _Composer extends StatelessWidget {
   final VoidCallback onSend;
   final void Function(MessageType, {required bool handsFree}) onStartRecording;
   final ChatRecorder recorder;
-  final bool allowVideo;
   final bool sending;
 
   @override
@@ -1614,7 +1610,7 @@ class _Composer extends StatelessWidget {
                       label: 'Эмодзи',
                       icon: AssetIcon('smile', 22),
                     ),
-                    if (allowVideo && !sending)
+                    if (!sending)
                       _recordButton(
                         context,
                         MessageType.videoNote,
@@ -1736,6 +1732,7 @@ class _MessageBubble extends StatelessWidget {
           MessageType.videoNote => SizedBox(
             width: math.min(226, constraints.maxWidth),
             child: VideoNoteBubble(
+              photos: photos,
               message: message,
               playback: playback,
               receipt: receipt,

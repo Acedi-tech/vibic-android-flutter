@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -317,6 +318,262 @@ void main() {
     'blocked': false,
     'file_size': 3,
   };
+  group('video note', () {
+    test('missing or malformed covers preserve history, blocked clips expose neither ID', () async {
+      final covers = [
+        null,
+        {'id': '/bad'},
+        {'id': 42},
+        {'id': 'clip'},
+        {'id': 'ok'},
+        {'id': 'hidden'},
+      ];
+      final api = await _session(
+        (_) async => _json({
+          'items': [
+            for (final (index, cover) in covers.indexed)
+              {
+                'id': 'm$index',
+                'seq': index + 1,
+                'type': 'video_note',
+                'attachments': [
+                  {
+                    'id': 'clip',
+                    'kind': 'video_note',
+                    'thumbnail': cover,
+                    'blocked': index == 5,
+                  },
+                ],
+              },
+          ],
+        }),
+      );
+      final messages = (await ChatApi(api).history('room')).messages;
+      expect(messages.map((m) => m.thumbnailId), [
+        null,
+        null,
+        null,
+        null,
+        'ok',
+        null,
+      ]);
+      expect(
+        messages.take(5).every((m) => m.type == MessageType.videoNote),
+        isTrue,
+      );
+      expect(messages.last.mediaId, isNull);
+      expect(messages.last.canForward, isFalse);
+      expect(messages.last.content, 'Файл заблокирован');
+    });
+
+    const channel = MethodChannel('vibic/video_note');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    tearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    PreviewMessage note(File file) => PreviewMessage(
+      '0:03',
+      '11:32',
+      type: MessageType.videoNote,
+      outgoing: true,
+      mediaPath: file.path,
+      duration: const Duration(seconds: 3),
+    );
+    const good = {'width': 480, 'height': 480, 'durationMs': 2970};
+    late Directory scratch;
+    void simulate({Map<String, int> info = good, bool empty = false}) {
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        expect(call.method, 'prepare');
+        final video = File(call.arguments['video'] as String);
+        scratch = video.parent;
+        await video.writeAsBytes(empty ? [] : [7, 8, 9]);
+        await File(call.arguments['thumbnail'] as String)
+            .writeAsBytes([4, 5, 6]);
+        return info;
+      });
+    }
+
+    for (final stop in [
+      'success',
+      'blocked preview',
+      'wrong message',
+      'blocked video',
+    ]) {
+      test(
+        'uploads cropped bytes only after completing preview — $stop',
+        () async {
+          simulate();
+          final file = await sample();
+          final log = <String>[];
+          final api = await _session((r) async {
+            final path = r.url.path;
+            log.add(path);
+            if (path == '/v2/media/uploads') {
+              final first = log.length == 1;
+              expect(jsonDecode(r.body), {
+                'kind': first ? 'thumbnail' : 'video_note',
+                'size': 3,
+                'width': 480,
+                'height': 480,
+                if (!first) ...{
+                  'duration_ms': 2970,
+                  'thumbnail_media_id': 'cover',
+                },
+              });
+              return _json({
+                'media_id': first ? 'cover' : 'clip',
+                'upload': _put,
+              }, 201);
+            }
+            if (r.method == 'PUT') {
+              expect(r.headers['authorization'], isNull);
+              expect(r.bodyBytes, log.length == 2 ? [4, 5, 6] : [7, 8, 9]);
+              return http.Response('', 200);
+            }
+            if (path == '/v2/media/cover/complete') {
+              return _json({
+                ...completed,
+                'id': 'cover',
+                'kind': 'thumbnail',
+                'blocked': stop == 'blocked preview',
+              });
+            }
+            final clip = {
+              ...completed,
+              'kind': 'video_note',
+              'thumbnail': {'id': 'cover'},
+              'duration_ms': 2970,
+              'blocked': stop == 'blocked video',
+            };
+            if (path == '/v2/media/clip/complete') return _json(clip);
+            expect(path, '/v2/chats/c/messages');
+            final body = jsonDecode(r.body);
+            expect(body, {
+              'type': 'video_note',
+              'client_message_id': isA<String>(),
+              'attachments': [
+                {'media_id': 'clip'},
+              ],
+            });
+            return _json({
+              'id': 'm',
+              'seq': 1,
+              'chat_id': 'c',
+              'type': stop == 'wrong message' ? 'voice' : 'video_note',
+              'is_mine': true,
+              'attachments': [stop == 'wrong message' ? completed : clip],
+            });
+          });
+          final sending = ChatUpload(
+            ChatApi(api),
+            'c',
+          ).sendRecording(note(file));
+          if (stop == 'success') {
+            final sent = await sending;
+            expect(sent.mediaId, 'clip');
+            expect(sent.thumbnailId, 'cover');
+            expect(sent.duration?.inMilliseconds, 2970);
+            expect(sent.mediaPath, isNull);
+          } else {
+            await expectLater(sending, fails);
+          }
+          expect(log, [
+            '/v2/media/uploads',
+            '/photo',
+            '/v2/media/cover/complete',
+            if (stop != 'blocked preview') ...[
+              '/v2/media/uploads',
+              '/photo',
+              '/v2/media/clip/complete',
+            ],
+            if (!stop.startsWith('blocked')) '/v2/chats/c/messages',
+          ]);
+          expect(await file.exists(), isFalse);
+          expect(await scratch.exists(), isFalse);
+        },
+      );
+    }
+    for (final failure in [
+      'rectangle',
+      'over limit',
+      'empty',
+      'unsupported',
+      'no duration',
+    ]) {
+      test('rejects $failure before requesting storage', () async {
+        final file = await sample();
+        if (failure == 'unsupported') {
+          messenger.setMockMethodCallHandler(channel, null);
+        } else {
+          simulate(
+            info: switch (failure) {
+              'rectangle' => {...good, 'height': 640},
+              'over limit' => {...good, 'durationMs': 60001},
+              'no duration' => {'width': 480, 'height': 480},
+              _ => good,
+            },
+            empty: failure == 'empty',
+          );
+        }
+        final api = await _session(
+          (_) async => fail('unexpected network request'),
+        );
+        await expectLater(
+          ChatUpload(ChatApi(api), 'c').sendRecording(note(file)),
+          fails,
+        );
+        expect(await file.exists(), isFalse);
+        if (failure != 'unsupported') expect(await scratch.exists(), isFalse);
+      });
+    }
+    for (final action in ['leave', 'logout']) {
+      test(
+        '$action during encoding cancels the same job and deletes both copies',
+        () async {
+          final file = await sample();
+          final started = Completer<String>();
+          final ending = Completer<void>();
+          final api = await _session(
+            (_) async => fail('unexpected network request'),
+          );
+          final upload = ChatUpload(ChatApi(api), 'c');
+          messenger.setMockMethodCallHandler(channel, (call) async {
+            final path = call.arguments['video'] as String;
+            if (call.method == 'prepare') {
+              await File(path).writeAsBytes([7, 8, 9]);
+              started.complete(path);
+              await ending.future;
+              throw PlatformException(code: 'encode_failed');
+            }
+            expect(call.method, 'cancel');
+            expect(path, await started.future);
+            ending.complete();
+            return null;
+          });
+          final response = upload.sendRecording(note(file));
+          final path = await started.future;
+          if (action == 'leave') {
+            upload.cancel();
+          } else {
+            api.sessionExpired.value = true;
+          }
+          await expectLater(
+            response,
+            throwsA(
+              isA<VibicProblem>().having(
+                (e) => e.code,
+                'code',
+                'upload_cancelled',
+              ),
+            ),
+          );
+          expect(ending.isCompleted, isTrue);
+          expect(await file.exists(), isFalse);
+          expect(await File(path).parent.exists(), isFalse);
+        },
+      );
+    }
+  });
+
   test('voice delivery attaches one completed clip and retries only the D5 request', () async {
     final file = await sample();
     final calls = <String>[];

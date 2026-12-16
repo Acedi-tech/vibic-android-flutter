@@ -41,7 +41,9 @@ void main() {
           serverEventSeq: i,
           createdAt: DateTime(2026, 12, 13, 13, 25),
           mediaPath: 'private/path',
+          type: MessageType.videoNote,
           mediaId: 'secret-media-$i',
+          thumbnailId: 'secret-preview-$i',
           fullImage: 'https://signed.invalid/file',
           waveform: const [.1, .25],
         ),
@@ -85,6 +87,7 @@ void main() {
         id,
         'private-message',
         'secret-media',
+        'secret-preview',
         'private/path',
         'signed.invalid',
       ]) {
@@ -98,6 +101,7 @@ void main() {
     expect(restored.content, 'private-message-2');
     expect(restored.outgoing, isTrue);
     expect(restored.mediaId, 'secret-media-2');
+    expect(restored.thumbnailId, 'secret-preview-2');
     expect(restored.waveform, [.1, .25]);
     expect(restored.mediaPath, isNull);
     expect(restored.fullImage, isNull);

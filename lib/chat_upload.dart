@@ -5,6 +5,7 @@ import 'package:uuid/uuid.dart';
 import 'chat_api.dart';
 import 'demo_chats.dart';
 import 'vibic_api.dart';
+import 'video_note.dart';
 
 /// Bound to the account and conversation at the start of capture.
 class ChatUpload {
@@ -16,7 +17,12 @@ class ChatUpload {
   final int _generation;
   final _cancellation = UploadCancellation();
 
-  void cancel() => _cancellation.cancel();
+  VideoNote? _encoding;
+
+  void cancel() {
+    _cancellation.cancel();
+    _encoding?.cancel();
+  }
 
   void _check() {
     _cancellation.check();
@@ -35,6 +41,9 @@ class ChatUpload {
     final file = File(path);
     try {
       _check();
+      if (recording.type == MessageType.videoNote) {
+        return await _sendVideo(file);
+      }
       if (recording.type != MessageType.voice ||
           recording.waveform.any((v) => !v.isFinite))
         throw invalid;
@@ -52,7 +61,7 @@ class ChatUpload {
         metadata,
         cancellation: _cancellation,
       );
-      return await _publish(metadata.kind.wire, id);
+      return await _publish(metadata.kind, id);
     } finally {
       try {
         await file.delete();
@@ -62,10 +71,54 @@ class ChatUpload {
     }
   }
 
-  Future<PreviewMessage> _publish(String type, String mediaId) async {
+  Future<PreviewMessage> _sendVideo(File source) async {
+    final note = await VideoNote.create();
+    _chat.api.sessionExpired.addListener(cancel);
+    try {
+      _check();
+      _encoding = note;
+      final MediaMetadata info;
+      try {
+        info = await note.prepare(source);
+      } finally {
+        _encoding = null;
+        _check();
+      }
+      final preview = await _chat.api.uploadFile(
+        note.thumbnail,
+        MediaMetadata(
+          MediaKind.thumbnail,
+          width: info.width,
+          height: info.height,
+        ),
+        cancellation: _cancellation,
+      );
+      _check();
+      final media = await _chat.api.uploadFile(
+        note.video,
+        MediaMetadata(
+          MediaKind.videoNote,
+          width: info.width,
+          height: info.height,
+          durationMs: info.durationMs,
+          thumbnailId: preview,
+        ),
+        cancellation: _cancellation,
+      );
+      return await _publish(MediaKind.videoNote, media);
+    } finally {
+      _chat.api.sessionExpired.removeListener(cancel);
+      await note.dispose();
+    }
+  }
+
+  Future<PreviewMessage> _publish(MediaKind kind, String mediaId) async {
+    final expected = kind == MediaKind.videoNote
+        ? MessageType.videoNote
+        : MessageType.voice;
     final id = const Uuid().v4();
     final body = {
-      'type': type,
+      'type': kind.wire,
       'attachments': [
         {'media_id': mediaId},
       ],
@@ -83,7 +136,7 @@ class ChatUpload {
         _check();
         if (message.mediaId != mediaId ||
             !message.outgoing ||
-            message.type != MessageType.voice) {
+            message.type != expected) {
           throw const VibicProblem('Не удалось подтвердить отправку записи.');
         }
         return message;
